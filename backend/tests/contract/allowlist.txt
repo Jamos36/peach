@@ -1,0 +1,2 @@
+# Reviewed false positives for argus.evaluation.hygiene, one per line: path:rule:reason (rule may be *).
+# Empty by design. Every entry needs lead review; never allowlist real data or credentials.
