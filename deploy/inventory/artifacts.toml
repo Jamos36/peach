@@ -1,0 +1,147 @@
+# ARGUS supplied-artifact register (hand-maintained, Ops/Forge).
+# Read by generate_inventory.py together with backend/uv.lock and frontend/package-lock.json.
+# Rules: never invent a hash, digest, size or license. Leave "" until the operator records the
+# value from the supplied copy; empty values are reported under "Missing or unverified artifacts".
+
+# Placement roots on the build/target host (see docs/ops/supply_directory_map.md).
+[placement]
+wheels = "/opt/argus-supply/wheels/runtime/"
+wheels_optional = "/opt/argus-supply/wheels/optional/"
+wheels_dev = "/opt/argus-supply/wheels/dev/"
+npm = "/opt/argus-supply/npm/"
+
+# Target used to pick the wheel recorded in the inventory.
+[target]
+python_tag = "cp313"
+platform = "linux_x86_64"
+also_check = "linux_aarch64"
+
+# Package -> ARGUS module. Packages not listed: "core" (runtime), "dev" or "optional extra: <name>".
+[modules]
+fastapi = "core (app, api)"
+uvicorn = "core (app server)"
+pydantic = "core (contracts)"
+pydantic-settings = "core (settings)"
+pydantic-ai-slim = "inference, discovery, assistant"
+openai = "inference (OpenAI-compatible internal routes)"
+tiktoken = "inference (token budgets)"
+polars = "pipeline, analytics"
+polars-runtime-32 = "pipeline, analytics"
+duckdb = "pipeline, analytics (job scratch)"
+httpx = "adapters (Elasticsearch/OpenSearch, Splunk, REST)"
+psycopg = "adapters (optional extra: postgres)"
+psycopg-binary = "adapters (optional extra: postgres)"
+pymysql = "adapters (optional extra: mysql)"
+pyodbc = "adapters (optional extra: mssql)"
+pytest = "dev"
+ruff = "dev"
+
+# Non-wheel artifacts. status: "operator to supply" | "supplied, unverified" | "verified".
+[[artifact]]
+kind = "base image"
+name = "python:3.13-slim-trixie"
+module = "runtime image stage (01A)"
+license = ""
+sha256 = ""
+size = ""
+target = "linux/amd64 (linux/arm64 if the target host is ARM)"
+placement = "/opt/argus-supply/images/python-3.13-slim-trixie.tar (docker load -i)"
+status = "operator to supply"
+notes = "Image digest (sha256:...) to be recorded by the operator from the supplied tarball. Target host architecture is an open site decision."
+
+[[artifact]]
+kind = "base image"
+name = "node:24-slim"
+module = "frontend build stage (01A, 02A); not in runtime image"
+license = ""
+sha256 = ""
+size = ""
+target = "linux/amd64 (linux/arm64 if the build host is ARM)"
+placement = "/opt/argus-supply/images/node-24-slim.tar (docker load -i)"
+status = "operator to supply"
+notes = "Build stage only. Digest to be recorded by the operator."
+
+[[artifact]]
+kind = "framework snapshot"
+name = "MITRE ATT&CK Enterprise STIX 2.1 bundle (enterprise-attack-<version>.json)"
+module = "frameworks (13A)"
+license = ""
+sha256 = ""
+size = ""
+target = "any"
+placement = "/opt/argus-supply/frameworks/attack/"
+status = "operator to supply"
+notes = "Record the ATT&CK version and the terms of use shipped with the supplied copy."
+
+[[artifact]]
+kind = "framework snapshot"
+name = "MITRE ATLAS data (ATLAS.yaml or STIX export)"
+module = "frameworks (13A)"
+license = ""
+sha256 = ""
+size = ""
+target = "any"
+placement = "/opt/argus-supply/frameworks/atlas/"
+status = "operator to supply"
+notes = "Record the ATLAS data version and the license shipped with the supplied copy."
+
+[[artifact]]
+kind = "optional model data"
+name = "tiktoken encoding files (e.g. o200k_base, cl100k_base)"
+module = "inference (token counting via tiktoken)"
+license = ""
+sha256 = ""
+size = ""
+target = "any"
+placement = "/opt/argus-supply/models/tiktoken/ (mounted, TIKTOKEN_CACHE_DIR)"
+status = "operator to supply"
+notes = "tiktoken downloads encodings from the internet on first use; air-gapped hosts need them pre-placed if token counting is used. Confirm in 11A/13B whether ARGUS calls it."
+
+[[artifact]]
+kind = "optional model"
+name = "internal model weights (placeholder)"
+module = "inference (only if a site runs a local model; default is internal inference servers)"
+license = ""
+sha256 = ""
+size = ""
+target = "site inference server"
+placement = "/opt/argus-supply/models/<model-name>/"
+status = "operator to supply"
+notes = "Not required by the image. Approved model routes are a site decision."
+
+[[artifact]]
+kind = "system package"
+name = "unixODBC + Microsoft ODBC Driver for SQL Server (Debian packages)"
+module = "adapters (optional extra: mssql)"
+license = ""
+sha256 = ""
+size = ""
+target = "linux/amd64 Debian trixie"
+placement = "/opt/argus-supply/debs/"
+status = "operator to supply"
+notes = "Only if the mssql extra is enabled: pyodbc needs a system ODBC driver."
+
+[[artifact]]
+kind = "site file"
+name = "internal CA bundle (PEM)"
+module = "core (outbound TLS to sources and model routes)"
+license = "n/a (site file)"
+sha256 = ""
+size = ""
+target = "any"
+placement = "/etc/argus/ca/ca-bundle.pem (read-only mount)"
+status = "operator to supply"
+notes = "Internal CA is an open site decision."
+
+[[artifact]]
+kind = "npm packages"
+name = "frontend npm dependencies"
+module = "frontend (02A)"
+license = ""
+sha256 = ""
+size = ""
+target = "build stage"
+placement = "/opt/argus-supply/npm/"
+skip_if_exists = "frontend/package-lock.json"
+status = "operator to supply"
+notes = "frontend/package-lock.json does not exist until 02A. Re-run the generator after 02A; npm entries then come from the lockfile."
