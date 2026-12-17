@@ -1,0 +1,775 @@
+[
+  {
+    "id": "00A",
+    "phase": "Development environment",
+    "owner": "Lead",
+    "requires": [],
+    "work": "Write AGENTS.md, decisions and component ownership. Record the four development tools, approved versions, local availability and memory isolation.",
+    "acceptance": "A new session can identify scope, exclusions, test commands and next owner without chat history."
+  },
+  {
+    "id": "00B",
+    "phase": "Development environment",
+    "owner": "Ops",
+    "requires": [
+      "00A"
+    ],
+    "work": "Produce a requirements inventory and a manual directory map for supplied wheels, npm packages, base images, framework snapshots and optional models.",
+    "acceptance": "Each entry identifies its module, direct or transitive origin, license, hash, target, size and placement. Missing artifacts are listed together."
+  },
+  {
+    "id": "00C",
+    "phase": "Development environment",
+    "owner": "QA",
+    "requires": [
+      "00A"
+    ],
+    "work": "Define public contract checks and an internal validation checklist. Keep protected evidence inside the approved environment.",
+    "acceptance": "A checkout contains no employee data, synthetic population, credentials, session memory or live queries."
+  },
+  {
+    "id": "01A",
+    "phase": "Modular application foundation",
+    "owner": "Ops",
+    "requires": [
+      "00B"
+    ],
+    "work": "Build a multi-stage Dockerfile and compose.yaml with bundled React assets served by FastAPI. Separate config, secrets, findings and bounded scratch mounts.",
+    "acceptance": "Start from supplied dependencies with public egress denied. Recreate the container and verify config and findings survive."
+  },
+  {
+    "id": "01B",
+    "phase": "Modular application foundation",
+    "owner": "Core",
+    "requires": [
+      "00A"
+    ],
+    "work": "Define Pydantic contracts, module manifests, version negotiation, capability discovery and dependency checks. Add typed settings and OpenAPI.",
+    "acceptance": "An absent optional module hides its UI and lists affected analyses. A missing mandatory capability rejects the affected request explicitly."
+  },
+  {
+    "id": "01C",
+    "phase": "Modular application foundation",
+    "owner": "Core",
+    "requires": [
+      "01B",
+      "00C"
+    ],
+    "work": "Implement authenticated local access, case scope checks, SQLite migrations, audit records, retention and job state. Enforce read-only source credentials and internal endpoint allowlists.",
+    "acceptance": "Denied users cannot access jobs, evidence or exports by direct ID. An unconfigured deployment exposes only setup and health to the local operator."
+  },
+  {
+    "id": "01D",
+    "phase": "Modular application foundation",
+    "owner": "Core",
+    "requires": [
+      "01C",
+      "01A"
+    ],
+    "work": "Run a bounded background worker with leases, scratch quotas, cancellation and startup cleanup. Keep payloads out of logs.",
+    "acceptance": "A cancelled job releases its lease, cleans scratch and leaves a truthful status. Restart twice without creating a duplicate worker claim."
+  },
+  {
+    "id": "02A",
+    "phase": "Analyst interface",
+    "owner": "UI",
+    "requires": [
+      "01B"
+    ],
+    "work": "Build the React and TypeScript shell, dense tables, collapsible navy navigation, keyboard focus and module-aware routes.",
+    "acceptance": "With zero records show real setup actions. Disabled pages cannot be reached by URL. No invented counters, activity or fake progress."
+  },
+  {
+    "id": "02B",
+    "phase": "Analyst interface",
+    "owner": "UI",
+    "requires": [
+      "02A",
+      "01C"
+    ],
+    "work": "Create setup pages for sources, secrets references, models, modules, retention and diagnostics. Render provider errors without payloads.",
+    "acceptance": "Saving settings masks credentials, distinguishes saved from connected and reports missing trust configuration."
+  },
+  {
+    "id": "02C",
+    "phase": "Analyst interface",
+    "owner": "UI",
+    "requires": [
+      "02A",
+      "05B"
+    ],
+    "work": "Add configurable dashboards, themes, saved filtered views, bookmarks, linked windows and accessible chart alternatives.",
+    "acceptance": "A reopened workspace rechecks scope before restoring filters. Expired event payloads never return from browser storage."
+  },
+  {
+    "id": "03A",
+    "phase": "Source adapters",
+    "owner": "Data",
+    "requires": [
+      "01B",
+      "00C"
+    ],
+    "work": "Implement bounded CSV, JSON and JSONL import with field preview, explicit timezone, approved mapping versions and malformed-row accounting.",
+    "acceptance": "A real authorized export reconciles accepted, excluded and rejected counts. Cleanup removes the staged copy and preserves the original."
+  },
+  {
+    "id": "03B",
+    "phase": "Source adapters",
+    "owner": "Data",
+    "requires": [
+      "03A",
+      "01C"
+    ],
+    "work": "Implement Elasticsearch and OpenSearch adapters with scoped aggregation, stable ordering, snapshot pagination where supported and explicit cursor expiry.",
+    "acceptance": "Check both against native search totals over the same scope. Test repeated timestamps, interrupted pages and snapshot cleanup."
+  },
+  {
+    "id": "03C",
+    "phase": "Source adapters",
+    "owner": "Data",
+    "requires": [
+      "03A",
+      "01C"
+    ],
+    "work": "Implement Splunk search job creation, status, bounded result retrieval, cancellation and result-limit detection.",
+    "acceptance": "Compare with an approved native search. A truncated result marks coverage partial even if the request succeeded."
+  },
+  {
+    "id": "03D",
+    "phase": "Source adapters",
+    "owner": "Data",
+    "requires": [
+      "03A",
+      "01C"
+    ],
+    "work": "Support parametrized read-only SQL views with optional PostgreSQL, SQL Server and MySQL drivers. Map the available UAM schema.",
+    "acceptance": "Verify each available driver against source counts. An absent driver disables only its adapter. Unavailable dialects stay unverified."
+  },
+  {
+    "id": "03E",
+    "phase": "Source adapters",
+    "owner": "Data",
+    "requires": [
+      "03A",
+      "01C"
+    ],
+    "work": "Implement allowlisted internal REST connectors with token references, pagination, rate limits, timeouts and capability probes.",
+    "acceptance": "Reject off-domain redirects and unbounded retries. A repeated page token produces a partial result and actionable reason."
+  },
+  {
+    "id": "04A",
+    "phase": "Federated retrieval and identity",
+    "owner": "Data",
+    "requires": [
+      "03A",
+      "01D"
+    ],
+    "work": "Stream normalized batches through Polars with optional DuckDB spill to the job directory. Retain source IDs, original time offset, UTC and mapping version.",
+    "acceptance": "Single-source counts reconcile at date boundaries. Invalid values produce gaps. Memory remains within configured limits or the job pauses."
+  },
+  {
+    "id": "04B",
+    "phase": "Federated retrieval and identity",
+    "owner": "Data",
+    "requires": [
+      "04A",
+      "03B"
+    ],
+    "work": "Plan aggregate-first source queries, split date ranges, throttle per source and resume from durable window boundaries. Support detailed fallback scans.",
+    "acceptance": "Replaying an interrupted window yields equivalent counts on a stable source. Changed source snapshots are labeled and affected windows recomputed."
+  },
+  {
+    "id": "04C",
+    "phase": "Federated retrieval and identity",
+    "owner": "Data",
+    "requires": [
+      "04A",
+      "03D"
+    ],
+    "work": "Resolve aliases and historical memberships with effective dates. Deduplicate exact source records and link probable cross-source copies separately.",
+    "acceptance": "Shared accounts, reassignments and ambiguous joins remain unresolved unless supported. Duplicate observations cannot inflate independent corroboration."
+  },
+  {
+    "id": "04D",
+    "phase": "Federated retrieval and identity",
+    "owner": "QA",
+    "requires": [
+      "04B",
+      "04C",
+      "03C",
+      "03E"
+    ],
+    "work": "Validate coverage across the connector set, including retention boundaries, permission gaps, late arrivals, schema drift and outages.",
+    "acceptance": "A disconnected source stays visible with last successful date and affected analyses. No failed interval appears as zero activity."
+  },
+  {
+    "id": "05A",
+    "phase": "Investigation manager",
+    "owner": "Core",
+    "requires": [
+      "04A",
+      "02A"
+    ],
+    "work": "Connect single-ID selection, reason, date range, source and budgets to a read-only estimate and a resumable test run. Add event explorer and source links.",
+    "acceptance": "One approved account returns accessible evidence. Unauthorized scope fails before any query. Repeating a launch key returns the same run."
+  },
+  {
+    "id": "05B",
+    "phase": "Investigation manager",
+    "owner": "Core",
+    "requires": [
+      "05A",
+      "04B"
+    ],
+    "work": "Accept pasted IDs, CSV lists, eligible random samples, templates, existing cases and authenticated external alerts. Record selection method, exclusions and seed where applicable.",
+    "acceptance": "Duplicate IDs and repeated external triggers create no duplicate work. Sampling is without replacement. Unknown tenure is excluded and reported."
+  },
+  {
+    "id": "05C",
+    "phase": "Investigation manager",
+    "owner": "UI",
+    "requires": [
+      "05B",
+      "04C"
+    ],
+    "work": "Add guided and quick-start modes, per-subject progress, pause, resume, cancel, budget revisions and visible coverage gaps.",
+    "acceptance": "Analysts can review finished subjects while others run. Show measured counts and unknown totals without invented percentages."
+  },
+  {
+    "id": "06A",
+    "phase": "Behavioral analytics",
+    "owner": "ML",
+    "requires": [
+      "05A"
+    ],
+    "work": "Compute daily counts, rates, unique resources, new applications and command families. Fit rolling per-account medians and median absolute deviations using prior covered windows.",
+    "acceptance": "Show numerator, denominator, comparison period and source IDs. Exclude missing days and label cold starts. Flat baselines never produce infinite scores."
+  },
+  {
+    "id": "06B",
+    "phase": "Behavioral analytics",
+    "owner": "ML",
+    "requires": [
+      "06A",
+      "04C"
+    ],
+    "work": "Add seasonality, change points and before-and-after comparisons. Adjust for historical project grants, source onboarding and workload shifts.",
+    "acceptance": "A documented access change appears beside the deviation. Reviewers can inspect both windows and distinguish a telemetry change from an activity change."
+  },
+  {
+    "id": "06C",
+    "phase": "Behavioral analytics",
+    "owner": "ML",
+    "requires": [
+      "06B",
+      "05B"
+    ],
+    "work": "Offer optional behavior-derived cohorts and clustering when sufficient comparable data exists. Keep generic job titles out of baseline selection.",
+    "acceptance": "Removing peer context preserves individual analysis. Every comparison shows cohort eligibility, size and coverage limitations."
+  },
+  {
+    "id": "07A",
+    "phase": "Internal inference and Pydantic AI",
+    "owner": "AI",
+    "requires": [
+      "01C",
+      "02B"
+    ],
+    "work": "Implement internal OpenAI-compatible and configurable REST provider adapters, capability probes, TLS trust, secret references and task-specific model assignments.",
+    "acceptance": "A compatible endpoint returns validated structured output. Disallowed data classes, fallback routes and endpoint redirects are blocked before transmission."
+  },
+  {
+    "id": "07B",
+    "phase": "Internal inference and Pydantic AI",
+    "owner": "AI",
+    "requires": [
+      "07A",
+      "05A"
+    ],
+    "work": "Use Pydantic AI for scoped event retrieval and structured findings. Limit tool calls, retries, tokens, elapsed time and concurrency. Strip unrelated identifiers and credentials.",
+    "acceptance": "Reject nonexistent or out-of-scope citations, invalid output and attempted scope expansion. Source content cannot grant tools or alter policy."
+  },
+  {
+    "id": "07C",
+    "phase": "Internal inference and Pydantic AI",
+    "owner": "AI",
+    "requires": [
+      "07B",
+      "01D"
+    ],
+    "work": "Add interactive priority, fair background scheduling, rate control, cancellation, approved fallback and per-job cost counters.",
+    "acceptance": "With inference offline the timeline and statistical analysis work. Resuming cannot duplicate a finding or reset a spent budget."
+  },
+  {
+    "id": "08A",
+    "phase": "AI discovery",
+    "owner": "AI",
+    "requires": [
+      "06A",
+      "07B"
+    ],
+    "work": "Rank candidate windows by change magnitude, persistence and corroboration. Ask the model for context, missing evidence and legitimate explanations. Save selected findings and references only.",
+    "acceptance": "An analyst can follow each claim to the source or see unavailable evidence. An isolated baseline deviation cannot publish an alert."
+  },
+  {
+    "id": "08B",
+    "phase": "AI discovery",
+    "owner": "ML",
+    "requires": [
+      "08A",
+      "06B",
+      "07C"
+    ],
+    "work": "Add bounded exploration outside anomalous periods, sequence mining and optional semantic retrieval. Expose survey, deep, exhaustive and custom coverage policies.",
+    "acceptance": "Record sampled windows and denominators. A partial run cannot be described as exhaustive. Report direct LLM review separately from machine processing."
+  },
+  {
+    "id": "08C",
+    "phase": "AI discovery",
+    "owner": "AI",
+    "requires": [
+      "08B"
+    ],
+    "work": "Run independent challenge and verification on consequential findings. Support analyst correction, rejection and requests for deeper context.",
+    "acceptance": "Conflicting evidence is displayed. Unsupported factual claims are removed or labeled unresolved. No required minimum finding count."
+  },
+  {
+    "id": "09A",
+    "phase": "Historical correlation",
+    "owner": "ML",
+    "requires": [
+      "08A",
+      "04B",
+      "04C"
+    ],
+    "work": "Join time-ordered observations by reliable identity and resource keys. Configure time windows, uncertainty and source independence. Expand context both before and after an anchor.",
+    "acceptance": "Explain why events are linked. Replayed duplicates count once. Temporal proximity alone cannot establish causality."
+  },
+  {
+    "id": "09B",
+    "phase": "Historical correlation",
+    "owner": "AI",
+    "requires": [
+      "09A",
+      "08B",
+      "05C"
+    ],
+    "work": "Build temporary session, daily and monthly summaries with links back to source windows. Drill into change points and run authorized multi-account comparisons.",
+    "acceptance": "An expired source is marked unavailable. No agent can add subjects beyond the approved run. Summaries expire with scratch unless explicitly retained."
+  },
+  {
+    "id": "09C",
+    "phase": "Historical correlation",
+    "owner": "QA",
+    "requires": [
+      "09B",
+      "04D"
+    ],
+    "work": "Reconcile multi-source coverage and compare aggregate-first versus detailed processing for identical authorized windows.",
+    "acceptance": "List differences by source, budget, attribution and missing fields. Report omitted periods and unresolved identities before sign-off."
+  },
+  {
+    "id": "10A",
+    "phase": "Interactive investigation timeline",
+    "owner": "UI",
+    "requires": [
+      "08A",
+      "02A"
+    ],
+    "work": "Render one subject’s timeline, ranked periods and evidence drawer. Enable zoom, date selection, source jump, manual finding retention and cleanup.",
+    "acceptance": "An analyst can navigate from a ranked window to its source event, save the reason, end the run and reopen the retained finding after restart."
+  },
+  {
+    "id": "10B",
+    "phase": "Interactive investigation timeline",
+    "owner": "UI",
+    "requires": [
+      "10A",
+      "09A",
+      "05C"
+    ],
+    "work": "Add synchronized tracks, date comparisons, linked tables, drill-down, annotations and multi-subject tabs. Separate observed facts, AI hypotheses and analyst notes.",
+    "acceptance": "Zoom from years to seconds without loading the full history. A coverage gap is visibly distinct from inactivity."
+  },
+  {
+    "id": "10C",
+    "phase": "Interactive investigation timeline",
+    "owner": "UI",
+    "requires": [
+      "10B",
+      "09B"
+    ],
+    "work": "Connect contextual deep review, evidence refresh and versioned comparisons. Preserve analyst selection when partial results arrive.",
+    "acceptance": "A repeated retrieval identifies changed or expired records. A budget stop offers a scoped resume action."
+  },
+  {
+    "id": "11A",
+    "phase": "Command and script review",
+    "owner": "Detection",
+    "requires": [
+      "04A",
+      "06A"
+    ],
+    "work": "Parse shell family, process lineage, argument structure and script references. Flag possible obfuscation and incomplete records. Bound input length and redact secrets.",
+    "acceptance": "Distinguish launch evidence from captured text. Truncated arguments stay marked. Neither interpreter invocation nor active rendering is available."
+  },
+  {
+    "id": "11B",
+    "phase": "Command and script review",
+    "owner": "Detection",
+    "requires": [
+      "11A",
+      "07B",
+      "10A"
+    ],
+    "work": "Add contextual summaries, frequency comparisons and timeline links for PowerShell, CMD, WSL, Unix shells and script runtimes.",
+    "acceptance": "Reviewers can inspect redacted source and uncertainty. Encoded content alone never creates an operational alert."
+  },
+  {
+    "id": "12A",
+    "phase": "AI governance",
+    "owner": "Data",
+    "requires": [
+      "04C",
+      "03E"
+    ],
+    "work": "Join model catalog versions and effective access grants to repository, gateway, file, process and agent-session observations. Use hashes and provenance when available.",
+    "acceptance": "Display authorized, transferred, present, executed and remotely invoked as distinct evidence states. Missing repositories and runtimes show unknown."
+  },
+  {
+    "id": "12B",
+    "phase": "AI governance",
+    "owner": "UI",
+    "requires": [
+      "12A",
+      "10A"
+    ],
+    "work": "Build inventory, access history, local model, download and inference panels. Distinguish user, service and delegated agent identities.",
+    "acceptance": "A BERT artifact alone establishes neither downloader nor execution. Approved local development can be recorded as an explanation."
+  },
+  {
+    "id": "12C",
+    "phase": "AI governance",
+    "owner": "Detection",
+    "requires": [
+      "12B",
+      "09B"
+    ],
+    "work": "Add historical exceptions, provenance changes, agent tool activity and cross-source AI activity review. Keep the module optional.",
+    "acceptance": "Remove the module and reopen a saved finding. Historical text survives, new AI-specific queries are unavailable and unrelated analyses work."
+  },
+  {
+    "id": "13A",
+    "phase": "MITRE ATT&CK and ATLAS",
+    "owner": "Detection",
+    "requires": [
+      "01B",
+      "00B"
+    ],
+    "work": "Import operator-supplied snapshots with checksums, version, IDs, descriptions, relationships and mitigations. Preserve local policy mappings separately.",
+    "acceptance": "Resolve a known entry from each supplied snapshot with public network disabled. Invalid versions fail without replacing the active catalog."
+  },
+  {
+    "id": "13B",
+    "phase": "MITRE ATT&CK and ATLAS",
+    "owner": "AI",
+    "requires": [
+      "13A",
+      "11B",
+      "12A"
+    ],
+    "work": "Map evidence to candidate techniques with matched facts, contrary facts and abstention. Permit both frameworks or neither. Retain catalog version and analyst decision.",
+    "acceptance": "Reject invented IDs and unsupported classifications. A local model download alone receives no automatic threat label."
+  },
+  {
+    "id": "13C",
+    "phase": "MITRE ATT&CK and ATLAS",
+    "owner": "UI",
+    "requires": [
+      "13B",
+      "15B"
+    ],
+    "work": "Build drillable matrices showing data availability, rule implementation, validation, observation and analyst confirmation separately.",
+    "acceptance": "A framework import adds knowledge only. A disabled connector changes affected coverage indicators without rewriting historical findings."
+  },
+  {
+    "id": "14A",
+    "phase": "Relationship analysis",
+    "owner": "ML",
+    "requires": [
+      "09A",
+      "10B"
+    ],
+    "work": "Represent accounts, devices, resources, models, agents and observations with time-bounded evidence edges. Cap fan-out and preserve ambiguous ownership.",
+    "acceptance": "Shared infrastructure cannot establish collaboration. Each edge has a time range, source and confidence basis."
+  },
+  {
+    "id": "14B",
+    "phase": "Relationship analysis",
+    "owner": "UI",
+    "requires": [
+      "14A",
+      "12B"
+    ],
+    "work": "Add expandable neighborhoods, common resources, path views, synchronized timeline and table fallback. Evaluate GPU rendering only after profiling.",
+    "acceptance": "Expansion respects case permissions and reports truncation. Removing the graph leaves the timeline usable."
+  },
+  {
+    "id": "15A",
+    "phase": "Alerts and detection engineering",
+    "owner": "Core",
+    "requires": [
+      "10A",
+      "01C"
+    ],
+    "work": "Implement analyst-created alerts from selected evidence, grouped queue by subject, day and rule, assignees, notes, review statuses, bulk actions and cases.",
+    "acceptance": "A manual alert preserves author and reason. In test mode submissions remain local drafts with no external effects. Each group expands to evidence."
+  },
+  {
+    "id": "15B",
+    "phase": "Alerts and detection engineering",
+    "owner": "Detection",
+    "requires": [
+      "15A",
+      "08A"
+    ],
+    "work": "Version nested rules, AI-authored proposals, prompt and model configurations. Add historical replay, volume forecasts, deduplication, cooldowns and shadow evaluation.",
+    "acceptance": "An unapproved revision cannot publish through any route. Editing a threshold, prompt or model invalidates the matching approval."
+  },
+  {
+    "id": "15C",
+    "phase": "Alerts and detection engineering",
+    "owner": "Core",
+    "requires": [
+      "15B",
+      "18B"
+    ],
+    "work": "Implement authorized approval, limited activation, per-rule and global ceilings, pause controls and rollback. Store suppressed counts, never an unbounded backlog.",
+    "acceptance": "Verify over-budget replay pauses the affected publisher, preserves other jobs and creates one operational warning. Production stays off until authorized."
+  },
+  {
+    "id": "15D",
+    "phase": "Alerts and detection engineering",
+    "owner": "UI",
+    "requires": [
+      "15B",
+      "16A"
+    ],
+    "work": "Build visual rule and workflow editors backed by versioned, validated definitions. Display historical matches, expected daily load, duplicates and analyst time.",
+    "acceptance": "Reject cycles, missing sources and scope expansion. Natural-language suggestions always open as testable drafts."
+  },
+  {
+    "id": "16A",
+    "phase": "Conversational investigations",
+    "owner": "AI",
+    "requires": [
+      "07B",
+      "05B",
+      "10A"
+    ],
+    "work": "Translate requests into typed plans with IDs, windows, sources, modules, budgets and retention. Present the cost and scope delta before launching.",
+    "acceptance": "A request for extra accounts produces a proposed scope change. No direct execution of arbitrary model-generated query text."
+  },
+  {
+    "id": "16B",
+    "phase": "Conversational investigations",
+    "owner": "UI",
+    "requires": [
+      "16A",
+      "10B",
+      "08C"
+    ],
+    "work": "Add contextual conversations, evidence-linked answers, tool activity, cancel controls and query inspection. Keep chat temporary by default.",
+    "acceptance": "Switching cases clears prior context. A citation opens the correct event or an explicit expired state. Logs omit raw prompts."
+  },
+  {
+    "id": "17A",
+    "phase": "Case evidence and reporting",
+    "owner": "Core",
+    "requires": [
+      "15A",
+      "10A"
+    ],
+    "work": "Add case membership, owner, outcome, reopening, dated notes, expiring references and separately authorized evidence preservation with integrity metadata.",
+    "acceptance": "After source expiry, distinguish an unresolved reference from a preserved excerpt. Removing access immediately blocks retrieval and export."
+  },
+  {
+    "id": "17B",
+    "phase": "Case evidence and reporting",
+    "owner": "UI",
+    "requires": [
+      "17A",
+      "10B",
+      "13B"
+    ],
+    "work": "Generate local Markdown, HTML and CSV reports with period, selection, source coverage, evidence, contrary facts, recommendations and reviewer sign-off.",
+    "acceptance": "Recompute totals, escape content and prevent formula execution. Redacted exports cannot reveal excluded fields or hidden cases."
+  },
+  {
+    "id": "17C",
+    "phase": "Case evidence and reporting",
+    "owner": "UI",
+    "requires": [
+      "17B"
+    ],
+    "work": "Add optional PDF, DOCX, XLSX and JSON renderers plus scoped briefings from the same approved report model.",
+    "acceptance": "Missing renderer hides its format. Reconcile case IDs, dates, counts and redaction across enabled formats."
+  },
+  {
+    "id": "18A",
+    "phase": "Real-data evaluation",
+    "owner": "QA",
+    "requires": [
+      "10A",
+      "05B"
+    ],
+    "work": "Run an internal single-account baseline, then a small list and a 30-person eligible sample over five years where available. Record source snapshots, permissions and budgets.",
+    "acceptance": "Reconcile counts to native results. Underfilled samples and missing history are explicit. Inspect logs, scratch, browser storage and mounts after cleanup."
+  },
+  {
+    "id": "18B",
+    "phase": "Real-data evaluation",
+    "owner": "QA",
+    "requires": [
+      "18A",
+      "15B",
+      "09A"
+    ],
+    "work": "Replay approved adjudicated cases against frozen detection revisions in test and shadow modes. Compare alert bursts, analyst burden, evidence accuracy and temporal precision.",
+    "acceptance": "Keep outcomes out of model context. Report unknown metrics when labels are missing. No production writes, pages, automatic cases or external notifications."
+  },
+  {
+    "id": "18C",
+    "phase": "Real-data evaluation",
+    "owner": "ML",
+    "requires": [
+      "18B",
+      "08C",
+      "09C"
+    ],
+    "work": "Compare configurations on held-out cases or later periods. Evaluate unknown-pattern discovery only on genuinely unseen adjudicated families when available.",
+    "acceptance": "Publish label counts, selection bias, coverage, precision at review budget, missed cases, review minutes, tokens and versioned results. No claims beyond the sample."
+  },
+  {
+    "id": "19A",
+    "phase": "Performance and dependency reduction",
+    "owner": "Performance",
+    "requires": [
+      "18A",
+      "07C"
+    ],
+    "work": "Capture counts, p50 and p95 latency, bytes, peak RSS, spill, token use and stage throughput. Compare short and long windows with a fixed budget.",
+    "acceptance": "Report limits and actual peaks. A five-year run completes within limits or stops with an accurate checkpoint and remaining scope."
+  },
+  {
+    "id": "19B",
+    "phase": "Performance and dependency reduction",
+    "owner": "Performance",
+    "requires": [
+      "19A",
+      "09C"
+    ],
+    "work": "Tune pushdown, projection, page size, vectorization, queue backpressure and concurrency. Consider native extensions only for measured CPU hotspots.",
+    "acceptance": "Compare equivalent source windows before and after. Counts, evidence and coverage stay equivalent. Record trade-offs and remove unjustified dependencies."
+  },
+  {
+    "id": "20A",
+    "phase": "Air-gapped release and security",
+    "owner": "Ops",
+    "requires": [
+      "01D",
+      "03E",
+      "07A"
+    ],
+    "work": "Document mounted secret files, internal CAs, endpoint restrictions, proxy settings, auth adapter selection, role matrix and failure diagnostics.",
+    "acceptance": "Exercise denied routes, missing credentials, unavailable identity provider and unauthorized fallback. Fail closed and keep secrets out of logs and images."
+  },
+  {
+    "id": "20B",
+    "phase": "Air-gapped release and security",
+    "owner": "Ops",
+    "requires": [
+      "20A",
+      "19B",
+      "17B"
+    ],
+    "work": "Refresh exact dependency inventory and lockfiles, verify supplied artifacts, rehearse manual image replacement, schema migration, backup, restore and rollback.",
+    "acceptance": "Rebuild without public downloads, restart with preserved findings and prove previous image plus compatible datastore restore works."
+  },
+  {
+    "id": "20C",
+    "phase": "Air-gapped release and security",
+    "owner": "QA",
+    "requires": [
+      "20A",
+      "16B",
+      "17A"
+    ],
+    "work": "Review scope enforcement, injected instructions in evidence, cache leakage, analyst isolation, memory tooling and audit minimization.",
+    "acceptance": "No unauthorized read, tool action, external model call or raw event in development memory. A failed isolation check blocks release."
+  },
+  {
+    "id": "21A",
+    "phase": "Integrated release acceptance",
+    "owner": "QA",
+    "requires": [
+      "18C",
+      "20B",
+      "20C",
+      "15C",
+      "11B",
+      "12B"
+    ],
+    "work": "Run the core acceptance checklist with disconnected providers, expired references, source failure, low disk, restart and concurrent access. Record observed results and explicit exceptions.",
+    "acceptance": "Lead and internal reviewer can trace each required feature to a passing check or named blocker. Never mark untested connectors verified."
+  },
+  {
+    "id": "21B",
+    "phase": "Integrated release acceptance",
+    "owner": "Lead",
+    "requires": [
+      "21A",
+      "02C",
+      "06C",
+      "10C",
+      "12C",
+      "13C",
+      "14B",
+      "15D",
+      "17C"
+    ],
+    "work": "Close advanced UI, analytics and governance tasks. Publish operator guide, review guide, support matrix, recovery runbook and residual risks.",
+    "acceptance": "All required checks pass in target scope. Document optional modules separately. Confirm manual deployment, recovery and disabling each optional component."
+  },
+  {
+    "id": "22A",
+    "phase": "Enterprise expansion",
+    "owner": "Performance",
+    "requires": [
+      "21A"
+    ],
+    "work": "Measure the actual pilot up to the available 1,000-subject population and 1–5 analysts. Evaluate up to 20 analysts when authorized sessions exist. Model larger demand.",
+    "acceptance": "Report measured and projected loads separately, with source-owner limits, GPU budgets, queue delay and bottleneck estimates."
+  },
+  {
+    "id": "22B",
+    "phase": "Enterprise expansion",
+    "owner": "Core",
+    "requires": [
+      "22A"
+    ],
+    "work": "If measurements justify expansion, add PostgreSQL state, distributed leases, partitioned jobs and optional external workers behind existing contracts.",
+    "acceptance": "Reassign interrupted partitions without duplicate results. Preserve single-container operation and verify scoped data deletion across workers."
+  },
+  {
+    "id": "22C",
+    "phase": "Enterprise expansion",
+    "owner": "Lead",
+    "requires": [
+      "22B",
+      "21B"
+    ],
+    "work": "Plan staged authorized cohorts toward 100,000 subjects. Evaluate optional scheduled discovery, isolated encoder training and alternative orchestrators independently.",
+    "acceptance": "Each expansion requires measured capacity, traceable evaluations and rollback. Record untested scale as unverified. No synthetic load or default organization-wide sweep."
+  }
+]

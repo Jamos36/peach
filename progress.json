@@ -1,0 +1,3 @@
+{
+  "00A": {"owner": "Argus-Lead", "status": "done", "note": "AGENTS.md, DECISIONS.md, ownership map, tool availability and memory isolation recorded. Dev skills vendored under .claude/skills.", "evidence": "AGENTS.md; DECISIONS.md; docs/handoffs/2026-12-17-1.md"}
+}
