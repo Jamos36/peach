@@ -209,6 +209,24 @@ def test_launch_outside_the_scope_is_refused_before_any_job(env):
     assert (r.status_code, r.json()["code"]) == (403, "subject_out_of_scope") and count(e, "jobs") == 0
 
 
+def test_selection_estimate_is_read_only_per_source_inside_the_scope(env):
+    """21B: a multi-subject launch is estimated first, like a single-subject one. Read-only: no job is created."""
+    e = env
+    sid = scope(e, ["subj-a", "subj-b"])
+    sel = select(e, method="pasted", text="subj-a subj-b", scope_id=sid).json()
+    url = f"{API}/selections/{sel['selection_id']}/estimate"
+    body = {"scope_id": sid, "source_ids": ["src-1"], "interval": iv(0, 2), "budgets": {"max_tokens": 10}}
+    r = e.c.post(url, json=body, headers=e.h["user-a"])
+    assert r.status_code == 200, r.json()
+    (est,) = r.json()["sources"]
+    assert est["source_id"] == "src-1" and est["windows"] == 2 and est["rows"] == 4
+    assert r.json()["windows"] == 2 and count(e, "jobs") == 0
+    wide = e.c.post(url, json={**body, "interval": iv(0, 5)}, headers=e.h["user-a"])
+    assert wide.status_code == 403 and count(e, "jobs") == 0
+    other = e.c.post(url, json=body, headers=e.h["user-b"])
+    assert other.status_code == 404  # not a member of the case
+
+
 # --- external alerts ----------------------------------------------------------------------------------------
 
 def configure_external(e, case=None):

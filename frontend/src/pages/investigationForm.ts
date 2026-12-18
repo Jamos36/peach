@@ -1,15 +1,29 @@
 // Pure form logic for the single-source New Investigation form: UTC day ranges, validation against the approved
 // scope, and the draft sent to the server. The server re-checks everything; these checks only save a round trip.
-import type { Budgets, Interval, Scope, SingleSourceDraft } from "../api/client";
+import type { AnalysisMode, Budgets, Interval, Scope, SingleSourceDraft } from "../api/client";
 
 export const BUDGET_FIELDS = [
   { key: "max_rows", label: "Max rows", hint: "Rows read across the run. The run stops with partial results when reached." },
   { key: "max_queries_per_source", label: "Max queries per source", hint: "Source requests." },
   { key: "max_transfer_bytes_per_source", label: "Max transfer bytes per source", hint: "Bytes transferred from the source." },
   { key: "max_elapsed_seconds", label: "Max elapsed seconds", hint: "Wall-clock time." },
+  { key: "max_tokens", label: "Max model tokens", hint: "Measured input and output tokens of every model call for the run." },
+  { key: "max_model_requests", label: "Max model requests", hint: "Model requests for the run, every attempt counted." },
 ] as const satisfies readonly { key: keyof Budgets; label: string; hint: string }[];
 
 export type BudgetKey = (typeof BUDGET_FIELDS)[number]["key"];
+
+/** Coverage policies a launch may request (08B). "custom" is a site policy and is not offered here. */
+export const ANALYSIS_MODES = [
+  { id: "survey", label: "Survey", hint: "Daily aggregate counts where the source supports them; the cheapest pass." },
+  { id: "deep", label: "Deep", hint: "Aggregate counts, then a detailed scan of days with activity." },
+  { id: "exhaustive", label: "Exhaustive", hint: "A detailed scan of every day, whatever the counts." },
+] as const satisfies readonly { id: AnalysisMode; label: string; hint: string }[];
+
+export const emptyBudgets = (): Record<BudgetKey, string> => ({
+  max_rows: "", max_queries_per_source: "", max_transfer_bytes_per_source: "", max_elapsed_seconds: "", max_tokens: "",
+  max_model_requests: "",
+});
 
 export interface FormValues {
   caseId: string;
@@ -23,6 +37,8 @@ export interface FormValues {
   to: string;
   budgets: Record<BudgetKey, string>;
   test: boolean;
+  /** "" keeps the single-source run (21B); otherwise the planner runs with this coverage policy. */
+  analysisMode: "" | AnalysisMode;
 }
 
 export type Field = "caseId" | "scopeId" | "subjectId" | "sourceId" | "reason" | "from" | "to" | BudgetKey;
@@ -30,8 +46,7 @@ export type Errors = Partial<Record<Field, string>>;
 
 export const emptyForm = (): FormValues => ({
   caseId: "", scopeId: "", subjectId: "", sourceId: "", reason: "", from: "", to: "",
-  budgets: { max_rows: "", max_queries_per_source: "", max_transfer_bytes_per_source: "", max_elapsed_seconds: "" },
-  test: true,
+  budgets: emptyBudgets(), test: true, analysisMode: "",
 });
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -104,5 +119,6 @@ export function toDraft(v: FormValues): SingleSourceDraft {
   return {
     case_id: v.caseId, scope_id: v.scopeId, subject_id: v.subjectId.trim(), source_id: v.sourceId,
     reason: v.reason.trim(), interval: utcInterval(v.from, v.to)!, budgets, test: v.test,
+    ...(v.analysisMode ? { analysis_mode: v.analysisMode } : {}),
   };
 }

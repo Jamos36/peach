@@ -56,6 +56,7 @@ class Adapter:
 @pytest.fixture
 def env(tmp_path):
     s = Settings(state_dir=tmp_path / "state", scratch_dir=tmp_path / "scratch", worker_in_process=False,
+                 enabled_modules=frozenset({"analytics"}),  # 21B-M1: analytics routes are module-gated
                  scratch_quota_bytes=10_000_000, scratch_total_bytes=20_000_000, pipeline_memory_bytes=50_000_000,
                  pipeline_batch_rows=50)
     app = create_app(s)
@@ -106,7 +107,10 @@ def test_job_stores_deviations_with_provenance_and_members_read_them(env):
     job_id, seen = job(e, "run-1"), []
     work(e, CONFIG, seen)
     procs = seen[0].process_days
-    assert procs.filter(procs["window_start"] == T0 + DAY)["process_name"].to_list() == ["app-1", "app-2"]
+    key = seen[0].application_key  # keyed digests, never names (D-019, 21A-D1)
+    assert sorted(procs.filter(procs["window_start"] == T0 + DAY)["process_name"].to_list()) == sorted(
+        [key("app-1"), key("app-2")])
+    assert not [n for n in procs["process_name"].to_list() if "app-1" in n or "app-2" in n]
     r = get(e, job_id)
     assert r.status_code == 200, r.json()
     body = r.json()

@@ -401,3 +401,28 @@ def test_analyst_source_list_has_no_options(env):
     assert r.status_code == 200
     assert r.json() == [{"id": "src-1", "kind": "file_export", "name": "source-src-1", "module_available": True},
                         {"id": "src-2", "kind": "file_export", "name": "source-src-2", "module_available": True}]
+
+
+# --- analysis depth (21B) -----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("mode", ["survey", "deep", "exhaustive"])
+def test_a_chosen_analysis_depth_runs_under_the_planner(env, mode):
+    """An explicit depth queues the aggregate-first planner (the runner that implements the policies) with that
+    mode; the run completes over the same approved scope."""
+    e = env
+    inv = launch(e, analysis_mode=mode).json()
+    assert (inv["kind"], inv["plan"]["analysis_mode"]) == ("investigation.planned", mode)
+    w = worker(e)
+    assert w.run_once() == inv["job_id"]
+    p = e.c.get(f"{API}/investigations/{inv['job_id']}/progress", headers=e.h["user-a"]).json()
+    assert p["state"] == "complete" and p["windows_committed"] == 3
+
+
+def test_without_a_depth_the_single_source_runner_is_kept(env):
+    inv = launch(env).json()
+    assert (inv["kind"], inv["plan"]["analysis_mode"]) == ("investigation.single_source", "survey")
+
+
+def test_unknown_depth_is_refused(env):
+    r = launch(env, analysis_mode="everything")
+    assert r.status_code == 422

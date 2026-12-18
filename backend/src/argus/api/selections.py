@@ -62,11 +62,13 @@ from argus.contracts import (
     UtcDatetime,
 )
 from argus.db import audit
+from argus.db.idempotency import serialize
 from argus.jobs import (
     IdempotencyConflict,
     Investigation,
     create_job,
     get_job,
+    planning,
     server_run_id,
     set_state,
     to_investigation,
@@ -278,6 +280,43 @@ def scope_for_selection(selection_id: str, body: ScopeForSelection, conn: Conn, 
     return scope
 
 
+class SelectionEstimateRequest(Contract):
+    scope_id: str | None = None  # default: the scope requested for the selection
+    source_ids: tuple[str, ...] = Field(min_length=1, max_length=100)
+    interval: Interval
+    budgets: Budgets = Budgets()
+
+
+class SelectionEstimate(Contract):
+    """Per-source read-only estimates (21B); None is unknown, never zero, and is never summed across sources."""
+
+    selection_id: str
+    interval: Interval
+    windows: int  # UTC day windows per source (computed from the interval)
+    sources: tuple[planning.SourceEstimate, ...]
+
+
+@router.post("/selections/{selection_id}/estimate")
+def estimate_selection(selection_id: str, body: SelectionEstimateRequest, request: Request, conn: Conn,
+                       who: Writer) -> SelectionEstimate:
+    """Read-only estimate of a selection's launch, gated like the launch (membership 404, approved scope covering
+    every subject, source and the interval 403, usable sources 424). No job is created."""
+    row = load_in_scope(conn, who, "selection", selection_id, action="investigation.estimate")
+    sel = to_selection(row)
+    if not sel.subject_ids:
+        raise ApiError(422, "selection_empty", "the selection has no subjects")
+    scope_id = body.scope_id or sel.scope_id
+    if scope_id is None:
+        raise ApiError(422, "scope_required", "request and approve a scope for the selection first")
+    planning.gate(conn, who, case_id=sel.case_id, scope_id=scope_id, subject_ids=sel.subject_ids,
+                  source_ids=body.source_ids, interval=body.interval, action="investigation.estimate")
+    configs = [_source(conn, request, sid) for sid in dict.fromkeys(body.source_ids)]
+    estimates = tuple(planning.estimate_source(conn, request.app.state, who, cfg, sel.subject_ids, body.interval,
+                                               body.budgets) for cfg in configs)
+    windows = estimates[0].windows if estimates else 0
+    return SelectionEstimate(selection_id=selection_id, interval=body.interval, windows=windows, sources=estimates)
+
+
 @router.post("/selections/{selection_id}/launch", status_code=201)
 def launch_selection(selection_id: str, body: SelectionLaunch, request: Request, response: Response, conn: Conn,
                      who: Writer, idempotency_key: Annotated[str | None, Header(max_length=200)] = None
@@ -285,6 +324,7 @@ def launch_selection(selection_id: str, body: SelectionLaunch, request: Request,
     """Queue one planned run (investigation.planned) over the selected subjects. No source is contacted here."""
     if not idempotency_key:
         raise ApiError(400, "idempotency_key_required", "Idempotency-Key header is required")
+    serialize(conn)  # replay check and insert as one unit (concurrent identical requests replay)
     row = load_in_scope(conn, who, "selection", selection_id, action="job.create")
     sel = to_selection(row)
     if row["job_id"]:

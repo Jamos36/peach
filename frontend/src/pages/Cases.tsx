@@ -297,7 +297,7 @@ function Notes({ c, writer, onChange }: { c: CaseDetail; writer: boolean; onChan
           <Failed failure={state.failure} />
         </form>
       )}
-      <p className="hint">Notes are dated and cannot be edited or deleted; a correction is added as a new note.</p>
+      <p className="hint">Notes are dated and cannot be edited or deleted; a correction is added as a new note. (Analyst notes on an investigation's timeline are separate and can be edited.)</p>
     </>
   );
 }

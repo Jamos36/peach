@@ -61,7 +61,7 @@ from argus.worker import (
 )
 
 from .buffer import WindowBuffer
-from .features import ACTION_DAYS, PROCESS_COUNTS, PROCESS_DAYS, SUBJECT_DAYS, subject_coverage, write_window
+from .features import ACTION_DAYS, PROCESS_COUNTS, PROCESS_DAYS, SUBJECT_DAYS, commit_window, write_window
 from .schema import to_frame
 from .throttle import ThrottlePolicy
 
@@ -395,8 +395,8 @@ def commit_before_retention(ctx: JobContext, w: Window, subjects: tuple[str, ...
     days = pl.DataFrame([(w.source_id, w.start, w.end, s, None, None, None, [], _S.absent.value, BEFORE_RETENTION,
                           None, plan_reason, None) for s in subjects], schema=SUBJECT_DAYS, orient="row")
     write_window(ctx, w, days, pl.DataFrame(schema=ACTION_DAYS))
-    ctx.commit_window(w, {"events": None, "subjects": len(subjects), "subjects_incomplete": len(subjects),
-                          "before_retention": True, **(extra or {})}, subjects=subject_coverage(days))
+    commit_window(ctx, w, {"events": None, "subjects": len(subjects), "subjects_incomplete": len(subjects),
+                           "before_retention": True, **(extra or {})}, days, pl.DataFrame(schema=ACTION_DAYS))
     return len(subjects)
 
 
@@ -422,7 +422,7 @@ def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, wind
             write_window(ctx, w, scan.subject_days, scan.action_days, scan.process_days)
             ctx.record_source_contact(source_id, scan.error_code if scan.failed else None)
             if not scan.failed:
-                ctx.commit_window(w, scan.meta, subjects=subject_coverage(scan.subject_days))
+                commit_window(ctx, w, scan.meta, scan.subject_days, scan.action_days, scan.process_days)
         if scan.failed:
             failed += 1
             ctx.record_window_gap(w, "failed", scan.error_code)

@@ -42,10 +42,15 @@ function revision(over: Partial<Revision> = {}): Revision {
   };
 }
 
+const APPROVER = { user_id: "user-9", username: "approver-1", roles: ["approver"],
+  permissions: ["rules.approve", "rules.pause", "rules.read", "rules.rollout"] };
+
 const OK: ValidationView = { valid: true, issues: [], content_hash: `sha256:${"b".repeat(64)}` };
 
+/** Signed in as an analyst (rules.write) unless a test overrides /auth/me. */
 function stub(extra: Parameters<typeof stubApi>[0] = {}) {
   return stubApi({
+    "/auth/me": { body: { user_id: "user-1", username: "analyst-1", roles: ["analyst"] } },
     "/modules": { body: modulesResponse([core, rulesMod]) }, "/rules/catalog": { body: CATALOG },
     "GET /rules": { body: [] }, "/rules/workflows": { body: [] }, ...extra,
   });
@@ -58,6 +63,23 @@ const bodyOf = (fn: ReturnType<typeof stubApi>, key: string) => {
   const call = fn.mock.calls.filter(([u, i]) => `${i?.method ?? "GET"} ${String(u).replace(/^\/api\/v1/, "")}` === key).at(-1);
   return call ? JSON.parse(String(call[1]!.body)) : undefined;
 };
+
+describe("role-aware rule authoring (21B)", () => {
+  it("offers authoring to analysts only; an approver reviews without drafting", async () => {
+    stub({ "/auth/me": { body: { user_id: "user-c", username: "approver-1", roles: ["approver"] } } });
+    renderAt("/rules");
+    await screen.findByRole("heading", { level: 1, name: "Rules" });
+    expect(screen.queryByRole("link", { name: "New rule" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Draft with model" })).toBeNull();
+  });
+
+  it("shows the authoring actions to an analyst", async () => {
+    stub();
+    renderAt("/rules");
+    expect(await screen.findByRole("link", { name: "New rule" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Draft with model" })).toBeTruthy();
+  });
+});
 
 describe("rule model", () => {
   it("converts typed text into definition JSON and back", () => {
@@ -264,7 +286,7 @@ describe("limited rollout panel (15C)", () => {
   };
 
   it("shows production state, suppressed counts and warnings, and sends pause controls", async () => {
-    const fn = stub({ "/rollout": { body: overview }, "POST /rollout/rules/rul-1/resume": { body: overview.rules[0]!.activation },
+    const fn = stub({ "/auth/me": { body: APPROVER }, "/rollout": { body: overview }, "POST /rollout/rules/rul-1/resume": { body: overview.rules[0]!.activation },
                       "POST /rollout/pause": { body: overview.global_control },
                       "POST /rollout/warnings/7/acknowledge": { status: 204, body: null } });
     renderAt("/rules");
@@ -281,6 +303,18 @@ describe("limited rollout panel (15C)", () => {
     await waitFor(() => expect(bodyOf(fn, "POST /rollout/pause")).toEqual({ reason: "reason-1" }));
     await userEvent.click(within(panel).getByRole("button", { name: "Acknowledge" }));
     await waitFor(() => expect(fn.mock.calls.some(([u]) => String(u).endsWith("/rollout/warnings/7/acknowledge"))).toBe(true));
+  });
+
+  it("hides resume controls from users who cannot resume, but keeps pause", async () => {
+    const paused = { ...overview, global_control: { ...overview.global_control, paused: true, reason: "reason-2" } };
+    stub({ "/auth/me": { body: { user_id: "user-1", username: "analyst-1", roles: ["analyst"], permissions: ["rules.pause", "rules.read"] } },
+           "/rollout": { body: paused } });
+    renderAt("/rules");
+    const panel = (await screen.findByRole("heading", { name: "Limited rollout" })).closest("section")!;
+    expect(within(panel).getByText("Paused automatically")).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Resume all" })).toBeNull();
+    expect(within(panel).getAllByText(/An approver resumes/).length).toBe(2);
   });
 
   it("stays quiet when rollout status is not available to the user", async () => {

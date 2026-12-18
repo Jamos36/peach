@@ -49,6 +49,24 @@ export interface User {
   user_id: string;
   username: string;
   roles: string[];
+  /** Permissions of the roles (21B). Older servers omit it: the interface then derives them from the roles. */
+  permissions?: string[];
+  /** Set by an admin password reset (21B): only a password change is accepted until the user chooses one. */
+  must_change_password?: boolean;
+}
+
+export type Role = "admin" | "analyst" | "alert_reviewer" | "approver";
+
+/** An account for administration (21B, backend/src/argus/api/access.py AccountView). Never a secret. */
+export interface Account {
+  user_id: string;
+  username: string;
+  roles: Role[];
+  created_at: string;
+  disabled: boolean;
+  disabled_at: string | null;
+  must_change_password: boolean;
+  active_sessions: number;
 }
 
 export type OptionValue = string | number | boolean;
@@ -227,7 +245,11 @@ export interface SingleSourceDraft {
   interval: Interval;
   budgets: Budgets;
   test: boolean;
+  /** 21B: an explicit depth runs under the aggregate-first planner; absent keeps the single-source run. */
+  analysis_mode?: AnalysisMode;
 }
+
+export type AnalysisMode = "survey" | "deep" | "exhaustive" | "custom";
 
 export interface Notice {
   code: string;
@@ -532,8 +554,35 @@ export interface SelectionLaunch {
   interval: Interval;
   reason: string;
   budgets: Budgets;
-  analysis_mode?: "survey" | "deep" | "exhaustive" | "custom";
+  analysis_mode?: AnalysisMode;
   test: boolean;
+}
+
+/** 21B: read-only estimate of a selection's launch, per source (unknown stays null and is never summed). */
+export interface SelectionEstimateRequest {
+  scope_id?: string;
+  source_ids: string[];
+  interval: Interval;
+  budgets: Budgets;
+}
+
+export interface SourceEstimate {
+  source_id: string;
+  windows: number;
+  rows: number | null;
+  transfer_bytes: number | null;
+  queries: number | null;
+  basis: string[];
+  unknown: string[];
+  truncated: boolean;
+  warnings: Notice[];
+}
+
+export interface SelectionEstimate {
+  selection_id: string;
+  interval: Interval;
+  windows: number;
+  sources: SourceEstimate[];
 }
 
 /** The server answered with an error envelope (or an unexpected status). Holds code, message and field paths only. */
@@ -626,6 +675,21 @@ export const api = {
   login: async (username: string, password: string) =>
     (await request<{ user: User }>("POST", "/auth/login", { body: { username, password } })).user,
   logout: () => request<void>("POST", "/auth/logout"),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<User>("POST", "/auth/password", { body: { current_password: currentPassword, new_password: newPassword } }),
+
+  // Account administration (21B, admin.users)
+  users: (signal?: AbortSignal) => get<Account[]>("/admin/users", signal),
+  createUser: (username: string, password: string, roles: Role[]) =>
+    request<User>("POST", "/admin/users", { body: { username, password, roles } }),
+  setUserRoles: (userId: string, roles: Role[]) =>
+    request<Account>("PUT", `/admin/users/${enc(userId)}/roles`, { body: { roles } }),
+  resetPassword: (userId: string, password: string) =>
+    request<Account>("POST", `/admin/users/${enc(userId)}/password`, { body: { password } }),
+  disableUser: (userId: string) => request<Account>("POST", `/admin/users/${enc(userId)}/disable`),
+  enableUser: (userId: string) => request<Account>("POST", `/admin/users/${enc(userId)}/enable`),
+  revokeSessions: (userId: string) =>
+    request<{ revoked: number }>("POST", `/admin/users/${enc(userId)}/sessions/revoke`),
   setupAdmin: (username: string, password: string, setupToken: string) =>
     request<User>("POST", "/setup/admin", { body: { username, password, setup_token: setupToken } }),
 
@@ -645,6 +709,10 @@ export const api = {
   cases: (signal?: AbortSignal) => get<CaseView[]>("/cases", signal),
   createCase: (title: string) => request<CaseView>("POST", "/cases", { body: { title } }),
   caseScopes: (caseId: string, signal?: AbortSignal) => get<Scope[]>(`/cases/${enc(caseId)}/scopes`, signal),
+  /** Approvers (scopes.approve): pending scopes this user did not request (21B). */
+  pendingScopes: (signal?: AbortSignal) => get<Scope[]>("/scopes/pending", signal),
+  approveScope: (caseId: string, scopeId: string) =>
+    request<Scope>("POST", `/cases/${enc(caseId)}/scopes/${enc(scopeId)}/approve`),
   requestScope: (caseId: string, body: ScopeRequest) =>
     request<Scope>("POST", `/cases/${enc(caseId)}/scopes`, { body }),
   investigationSources: (signal?: AbortSignal) => get<SourceOption[]>("/investigations/sources", signal),
@@ -673,6 +741,8 @@ export const api = {
   requestSelectionScope: (id: string, body: Omit<ScopeRequest, "subject_ids">) =>
     request<Scope>("POST", `/selections/${enc(id)}/scope`, { body }),
   /** One run per selection; repeating `key` returns it. */
+  estimateSelection: (id: string, body: SelectionEstimateRequest) =>
+    request<SelectionEstimate>("POST", `/selections/${enc(id)}/estimate`, { body }),
   launchSelection: (id: string, body: SelectionLaunch, key: string) =>
     request<Investigation>("POST", `/selections/${enc(id)}/launch`, { body, headers: { "Idempotency-Key": key } }),
   cancel: (id: string) => request<Investigation>("POST", `/investigations/${enc(id)}/cancel`),

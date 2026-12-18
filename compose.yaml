@@ -1,6 +1,7 @@
 # ARGUS on one Docker host (task 01A). Runbook: docs/ops/deploy.md.
 # Required before `docker compose up -d`:
-#   ARGUS_HOST_ROOT     host directory holding config/ secrets/ findings/ state/ (e.g. /srv/argus)
+#   ARGUS_HOST_ROOT     host directory holding config/ secrets/ imports/ frameworks-supply/ findings/ state/
+#                       (e.g. /srv/argus)
 #   ARGUS_SCRATCH_SIZE  bound for per-job scratch, e.g. 4g (site budget; no default ships)
 #   ARGUS_SCRATCH_QUOTA_BYTES / ARGUS_SCRATCH_TOTAL_BYTES  worker quotas in bytes (per job / all jobs);
 #                       must fit inside ARGUS_SCRATCH_SIZE. While unset, jobs needing scratch stay paused.
@@ -23,6 +24,10 @@ services:
       ARGUS_SCRATCH_QUOTA_BYTES: ${ARGUS_SCRATCH_QUOTA_BYTES:?set ARGUS_SCRATCH_QUOTA_BYTES}
       ARGUS_SCRATCH_TOTAL_BYTES: ${ARGUS_SCRATCH_TOTAL_BYTES:?set ARGUS_SCRATCH_TOTAL_BYTES}
       ARGUS_IMPORT_DIR: /var/argus/imports   # authorized file exports; read-only, originals never modified
+      # ATT&CK/ATLAS: catalogs written by POST /api/v1/frameworks/import under the state mount; supplied snapshot
+      # files are read from the read-only frameworks-supply mount (docs/ops/operator_guide.md section 9.4).
+      ARGUS_FRAMEWORKS_DIR: /var/argus/state/frameworks
+      ARGUS_FRAMEWORKS_IMPORT_DIR: /var/argus/frameworks-supply
       # Security settings: docs/ops/security_configuration.md. Every default here fails closed.
       ARGUS_EGRESS_ALLOWLIST: ${ARGUS_EGRESS_ALLOWLIST:-[]}             # JSON list; empty denies all egress
       ARGUS_EGRESS_HTTP_ALLOWLIST: ${ARGUS_EGRESS_HTTP_ALLOWLIST:-[]}   # plain-http/plaintext exceptions
@@ -37,6 +42,7 @@ services:
       - {type: bind, source: "${ARGUS_HOST_ROOT:?set ARGUS_HOST_ROOT}/config", target: /var/argus/config, read_only: true}
       - {type: bind, source: "${ARGUS_HOST_ROOT}/secrets", target: /var/argus/secrets, read_only: true}
       - {type: bind, source: "${ARGUS_HOST_ROOT}/imports", target: /var/argus/imports, read_only: true}
+      - {type: bind, source: "${ARGUS_HOST_ROOT}/frameworks-supply", target: /var/argus/frameworks-supply, read_only: true}
       - {type: bind, source: "${ARGUS_HOST_ROOT}/findings", target: /var/argus/findings}
       - {type: bind, source: "${ARGUS_HOST_ROOT}/state", target: /var/argus/state}
     tmpfs:

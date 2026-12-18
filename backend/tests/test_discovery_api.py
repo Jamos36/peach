@@ -392,6 +392,48 @@ def test_out_of_case_access_is_404(env):
         assert r.status_code == 404, r.request.url
 
 
+def keep_selection(e, key="skey-1", user="user-a", **kw):
+    body = {"subject_ref": "subj-a", "period": {"start": at(5).isoformat(), "end": at(6).isoformat()},
+            "evidence": [{"source_id": "src-1", "raw_locator": "row:2"}], "reason": "reason-s", **kw}
+    return e.c.post(f"{API}/investigations/{e.job}/findings/selection", json=body,
+                    headers={**e.h[user], "Idempotency-Key": key})
+
+
+def test_a_finding_can_be_kept_from_analyst_selected_evidence_without_a_ranked_window(tmp_path):
+    """21B: a day without a ranked window can be kept; no statistic is invented and it can never publish."""
+    e = make_env(tmp_path)  # no analytics stored: no candidates at all
+    r = keep_selection(e, severity="medium")
+    assert r.status_code == 201, r.json()
+    view = r.json()
+    f = view["finding"]
+    assert view["basis"] == {"kind": "analyst_selection", "job_id": e.job, "subject_ref": "subj-a",
+                             "period": f["period"], "source_ids": ["src-1"]}
+    assert view["candidate_id"] == "analyst_selection"
+    assert [(c["kind"], c["text"]) for c in f["claims"]] == [("analyst_note", "reason-s")]
+    assert f["comparison"] is None and f["model_provenance"] is None and f["severity"] == "medium"
+    assert "no ranked window" in f["uncertainty"]
+    assert view["publishable"] is False and view["publication_block"] == "analyst_selection"
+    assert keep_selection(e, severity="medium").json() == view  # idempotent
+    assert keep_selection(e, reason="other").status_code == 409
+    # versions, challenge and evidence work on it like any finding
+    fid = f["finding_id"]
+    assert e.c.get(f"{API}/findings/{fid}/evidence", headers=e.h["user-a"]).status_code == 200
+    edit = e.c.post(f"{API}/findings/{fid}/versions", headers=e.h["user-a"],
+                    json={"base_version": 1, "reason": "reason-e", "disposition": "confirmed"})
+    assert edit.status_code == 201 and edit.json()["basis"]["kind"] == "analyst_selection"
+
+
+def test_a_selection_finding_stays_inside_the_run(tmp_path):
+    e = make_env(tmp_path)
+    assert keep_selection(e, subject_ref="subj-z").json()["code"] == "subject_out_of_scope"
+    late = {"start": at(9).isoformat(), "end": at(12).isoformat()}
+    assert keep_selection(e, key="k2", period=late).json()["code"] == "period_out_of_scope"
+    r = keep_selection(e, key="k3", evidence=[{"source_id": "src-9", "raw_locator": "row:2"}])
+    assert (r.status_code, r.json()["code"]) == (422, "evidence_out_of_scope")
+    assert keep_selection(e, key="k4", evidence=[]).status_code == 422
+    assert keep_selection(e, key="k5", user="user-b").status_code == 404
+
+
 def test_discovery_has_no_publication_or_alert_path():
     paths = [route.path for route in discovery_routes.router.routes]
     assert paths and not [p for p in paths if "alert" in p or "publish" in p or "notif" in p]

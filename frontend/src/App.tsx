@@ -5,15 +5,18 @@ import { Brand, Shell } from "./components/Shell";
 import { ModulesContext } from "./modules";
 import { AppRoutes } from "./routes";
 import { Login } from "./pages/Login";
+import { ChangePassword } from "./pages/Users";
 import { SetupRequired } from "./pages/Setup";
 import { enforceStoragePolicy } from "./workspace/storage";
 import { WorkspaceProvider } from "./workspace/WorkspaceContext";
+import { UserContext } from "./auth";
 
 type Boot =
   | { state: "loading" }
   | { state: "ready"; data: ModulesResponse; user: User }
   | { state: "setup" }
   | { state: "login" }
+  | { state: "password" }
   | { state: "error"; title: string; message: string };
 
 function Frame({ children, busy }: { children: ReactNode; busy?: boolean }) {
@@ -50,6 +53,7 @@ export function App() {
         if (ctrl.signal.aborted) return;
         if (err instanceof ApiError && err.setupRequired) setBoot({ state: "setup" });
         else if (err instanceof ApiError && err.unauthenticated) setBoot({ state: "login" });
+        else if (err instanceof ApiError && err.code === "password_change_required") setBoot({ state: "password" });
         else if (err instanceof ApiError)
           setBoot({ state: "error", title: "The server rejected the module request", message: `${err.code}: ${err.message}` });
         else setBoot({ state: "error", title: "Cannot reach the ARGUS server", message: (err as Error).message });
@@ -78,6 +82,9 @@ export function App() {
   if (boot.state === "login")
     return <Frame><Login onSignedIn={retry} /></Frame>;
 
+  if (boot.state === "password")
+    return <Frame><ChangePassword onDone={retry} /></Frame>;
+
   if (boot.state === "setup")
     return (
       <Frame>
@@ -90,11 +97,13 @@ export function App() {
 
   return (
     <ModulesContext.Provider value={boot.data}>
+      <UserContext.Provider value={boot.user}>
       <WorkspaceProvider key={boot.user.user_id}>
         <Shell user={boot.user} onLogout={logout}>
           <AppRoutes />
         </Shell>
       </WorkspaceProvider>
+      </UserContext.Provider>
     </ModulesContext.Provider>
   );
 }

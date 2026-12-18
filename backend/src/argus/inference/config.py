@@ -29,10 +29,11 @@ from argus.contracts import Contract
 SECRET_NAME_PATTERN = r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$"  # same rule as Settings.read_secret
 
 # Tasks that callers route by (07B/08A/11/15/16). Assignments may name other tasks; these are always reported.
-KNOWN_TASKS = ("discovery.context", "discovery.challenge", "discovery.embedding", "assistant.plan", "commands.summary",
-               "detection.mapping")
-# Data classes a request may declare. Providers list the ones the site approved for them.
-KNOWN_DATA_CLASSES = ("metadata", "event_fields", "command_text", "identity", "free_text_content")
+KNOWN_TASKS = ("discovery.context", "discovery.challenge", "discovery.embedding", "assistant.plan", "assistant.ask",
+               "commands.summary", "detection.mapping", "rules.proposal")
+# Data classes a request may declare. Providers list the ones the site approved for them. `rule_request`: the
+# analyst's natural-language rule request (rules.proposal), never record content.
+KNOWN_DATA_CLASSES = ("metadata", "event_fields", "command_text", "identity", "free_text_content", "rule_request")
 
 Token = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")]
 ModelName = Annotated[str, Field(min_length=1, max_length=200)]

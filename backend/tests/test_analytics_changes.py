@@ -320,6 +320,7 @@ def env(tmp_path):
     from argus.settings import Settings
 
     s = Settings(state_dir=tmp_path / "state", scratch_dir=tmp_path / "scratch", worker_in_process=False,
+                 enabled_modules=frozenset({"analytics"}),  # 21B-M1: analytics routes are module-gated
                  scratch_quota_bytes=10_000_000, scratch_total_bytes=20_000_000, pipeline_memory_bytes=50_000_000,
                  pipeline_batch_rows=50)
     app = create_app(s)

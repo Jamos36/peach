@@ -54,6 +54,7 @@ from argus.perf import routes as perf_routes
 from argus.registry import ModuleRegistry
 from argus.settings import Settings
 from argus.worker import Worker
+from argus.worker.logs import configure_logging
 
 # Reachable while unconfigured (no admin yet). Everything else under /api answers setup_required.
 _UNCONFIGURED_OPEN = ("/api/v1/health", "/api/v1/version")
@@ -81,6 +82,7 @@ class _Spa(StaticFiles):
 def create_app(settings: Settings | None = None, registry: ModuleRegistry | None = None) -> FastAPI:
     """Build the API. Interactive docs are off (they load assets from public CDNs); the spec stays available."""
     settings = settings or Settings()
+    configure_logging()  # argus.* INFO events to stderr (container log), whitelisted fields only
     if any(ip.strip() == "*" for ip in os.environ.get("FORWARDED_ALLOW_IPS", "").split(",")):
         # uvicorn then takes the client address from X-Forwarded-For sent by anyone: login throttling per client
         # and the setup loopback check can be spoofed. Trust only the reverse proxy's address (docs/ops).
@@ -122,7 +124,7 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
     binder = make_binder(settings, app.state.db,
                          factory=lambda *a, **kw: app.state.adapter_factory(*a, **kw), directory=directory)
     app.state.runners = build_runners(settings, app.state.db, binder, directory=directory,
-                                      publisher=lambda: app.state.alert_publisher)
+                                      publisher=lambda: app.state.alert_publisher, registry=app.state.registry)
     # 08A discovery site configuration (approved file, no defaults); None reports config_unset.
     app.state.discovery_config = load_discovery_config(settings)
     # 09A correlation site configuration (approved file, no defaults); None reports config_unset.

@@ -43,6 +43,7 @@ from argus.cases import is_member
 from argus.cases.scopes import Scope, ScopeRequest, get_scope, request_scope
 from argus.contracts import Contract, ErrorEnvelope, RunPlan, UtcDatetime
 from argus.db import audit, now_utc, ts
+from argus.db.idempotency import serialize
 from argus.inference.errors import InferenceError, ModelRouteUnavailable
 from argus.inference.scheduler import CallContext, shared
 from argus.inference.scoped import SessionLimits
@@ -195,6 +196,7 @@ def launch_proposal(proposal_id: str, body: LaunchRequest, request: Request, res
     action = "assistant.launch"
     if not idempotency_key:
         raise ApiError(400, "idempotency_key_required", "Idempotency-Key header is required")
+    serialize(conn)  # replay check and insert as one unit (concurrent identical requests replay)
     row, proposal = _own(conn, who, proposal_id, action)
     if proposal.outcome != "in_scope" or row["token_hash"] is None:
         raise _refuse(conn, who, action, proposal_id, 409, "scope_change_required",

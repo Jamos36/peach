@@ -3,6 +3,7 @@
     GET  /investigations/{job_id}/candidates                    ranked windows, components, model review state
     POST /investigations/{job_id}/candidates/{cid}/review       bounded model review of one top-K candidate
     POST /investigations/{job_id}/findings                      keep a finding (Idempotency-Key)
+    POST /investigations/{job_id}/findings/selection            keep one from analyst-selected evidence (21B)
     GET  /findings/{fid}[?version=n]   /findings/{fid}/versions   POST /findings/{fid}/versions (edit)
     GET  /findings/{fid}/evidence                               each reference re-read live, or why not
     GET  /cases/{case_id}/findings                              latest version of each finding of the case
@@ -32,6 +33,8 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import Field, NonNegativeInt, PositiveInt
 
 from argus.auth import Conn, Principal, load_in_scope, require
+from argus.cases.preservation import live_excerpts
+from argus.cases.preservation import ref_key as preservation_key
 from argus.cases.scopes import ScopeDenied
 from argus.contracts import (
     Claim,
@@ -40,12 +43,14 @@ from argus.contracts import (
     ErrorEnvelope,
     EventRef,
     Finding,
+    Interval,
     Level,
     RunPlan,
     UtcDatetime,
     config_hash,
 )
 from argus.db import audit
+from argus.db.idempotency import IdempotencyConflict, replay, serialize
 from argus.discovery import Candidate, DiscoveryConfig, publication_block
 from argus.discovery import findings as store
 from argus.discovery.background import TRANSIENT, error_state, load_candidates, record_in
@@ -125,6 +130,24 @@ class NewFinding(Contract):
     novelty: Level | None = None
 
 
+class NewSelectionFinding(Contract):
+    """21B: keep a finding from analyst-selected evidence of the run without a ranked window (a day or period the
+    analyst chose). Inside the frozen plan: one of its subjects, its interval and its sources."""
+    subject_ref: str = Field(min_length=1, max_length=128)
+    period: Interval
+    evidence: tuple[EventRef, ...] = Field(min_length=1, max_length=50)
+    reason: str = Field(min_length=1, max_length=2000)
+    disposition: Literal["pending", "confirmed", "rejected", "needs_context", "benign_explained"] = "pending"
+    uncertainty: str | None = Field(default=None, min_length=1, max_length=2000)
+    severity: Level | None = None
+    evidence_confidence: Level | None = None
+    novelty: Level | None = None
+
+
+SELECTION_ONLY = ("Kept from analyst-selected evidence: no ranked window, statistical comparison or model review is "
+                  "attached to this period.")
+
+
 class FindingEdit(Contract):
     base_version: PositiveInt
     reason: str = Field(min_length=1, max_length=2000)
@@ -144,8 +167,9 @@ class FindingView(store.StoredFinding):
 class RefEvidence(Contract):
     ref: EventRef
     claims: tuple[int, ...]  # indices of the claims citing it
-    status: str  # found | expired | unauthorized | not_found | unavailable
-    reason: str | None = None
+    status: str  # found | preserved | expired | unauthorized | not_found | unavailable
+    reason: str | None = None  # preserved: why the live lookup did not answer (e.g. expired)
+    evidence_id: str | None = None  # preserved: the excerpt (GET /evidence/{evidence_id})
     link: runs.SourceLink | None = None
     event: runs.EventRow | None = None  # read live for this response, never stored
 
@@ -387,12 +411,16 @@ def keep_finding(job_id: str, body: NewFinding, request: Request, response: Resp
     reason and optional severity, evidence confidence and novelty (separate; there is no person score)."""
     if not idempotency_key:
         raise ApiError(400, "idempotency_key_required", "Idempotency-Key header is required")
+    serialize(conn)  # replay check and insert as one unit (concurrent identical requests replay)
     loaded = _load(conn, request, who, job_id, "finding.create")
     fid = store.finding_id(who.user_id, idempotency_key)
     request_hash = config_hash({"job_id": job_id, **body.model_dump(mode="json")})
-    if (existing := store.body(conn, fid, 1)) is not None:
-        if existing.request_hash != request_hash:
-            raise ApiError(409, "idempotency_conflict", "Idempotency-Key was used for a different request")
+    existing = store.body(conn, fid, 1)
+    try:
+        replayed = replay(existing.request_hash if existing else None, request_hash)
+    except IdempotencyConflict:
+        raise ApiError(409, "idempotency_conflict", "Idempotency-Key was used for a different request") from None
+    if replayed:
         response.status_code = 200
         return _view(store.load(conn, fid, 1))
     c = _candidate(loaded, body.candidate_id)
@@ -424,6 +452,52 @@ def keep_finding(job_id: str, body: NewFinding, request: Request, response: Resp
         severity=body.severity, evidence_confidence=body.evidence_confidence, novelty=body.novelty)
     store.insert(conn, loaded.row["case_id"], job_id, store.FindingBody(
         finding=finding, candidate_id=c.candidate_id, basis=c, review_state=rv.state if rv else "not_requested",
+        request_hash=request_hash), who.user_id)
+    audit(conn, who.user_id, "finding.create", "finding", fid, "created")
+    return _view(store.load(conn, fid))
+
+
+@router.post("/investigations/{job_id}/findings/selection", status_code=201)
+def keep_selection_finding(job_id: str, body: NewSelectionFinding, request: Request, response: Response, conn: Conn,
+                           who: Writer, idempotency_key: Annotated[str | None, Header(max_length=200)] = None
+                           ) -> FindingView:
+    """Keep a finding from analyst-selected events of a day or period without a ranked window (21B). Its basis is
+    `analyst_selection`: no statistic is attached and it can never publish (`publication_block`)."""
+    if not idempotency_key:
+        raise ApiError(400, "idempotency_key_required", "Idempotency-Key header is required")
+    serialize(conn)  # replay check and insert as one unit (concurrent identical requests replay)
+    row = load_in_scope(conn, who, "job", job_id, action="finding.create")
+    _require_discovery(request)
+    plan = RunPlan.model_validate_json(row["plan_json"])
+    fid = store.finding_id(who.user_id, idempotency_key)
+    request_hash = config_hash({"job_id": job_id, "selection": body.model_dump(mode="json")})
+    existing = store.body(conn, fid, 1)
+    try:
+        replayed = replay(existing.request_hash if existing else None, request_hash)
+    except IdempotencyConflict:
+        raise ApiError(409, "idempotency_conflict", "Idempotency-Key was used for a different request") from None
+    if replayed:
+        response.status_code = 200
+        return _view(store.load(conn, fid, 1))
+    if body.subject_ref not in plan.subject_ids:
+        raise ApiError(422, "subject_out_of_scope", "the subject is not a subject of this run")
+    if not (plan.interval.start <= body.period.start < body.period.end <= plan.interval.end):
+        raise ApiError(422, "period_out_of_scope", "the period must lie inside the run interval")
+    if any(r.source_id not in plan.source_ids or not (r.source_event_id or r.raw_locator) for r in body.evidence):
+        raise ApiError(422, "evidence_out_of_scope", "evidence must reference a record of a source of this run")
+    refs = tuple(dict.fromkeys(body.evidence))
+    finding = Finding(
+        finding_id=fid, version=1, run_id=plan.run_id, subject_ref=body.subject_ref, period=body.period,
+        claims=(Claim(text=body.reason, kind="analyst_note", event_refs=refs),), event_refs=refs, comparison=None,
+        uncertainty=body.uncertainty or SELECTION_ONLY, contrary_evidence=(), missing_evidence=(),
+        disposition=Disposition(state=body.disposition, analyst=who.username, decided_at=datetime.now(UTC),
+                                reason=body.reason),
+        model_provenance=None, severity=body.severity, evidence_confidence=body.evidence_confidence,
+        novelty=body.novelty)
+    basis = store.AnalystSelection(job_id=job_id, subject_ref=body.subject_ref, period=body.period,
+                                   source_ids=tuple(dict.fromkeys(r.source_id for r in refs)))
+    store.insert(conn, row["case_id"], job_id, store.FindingBody(
+        finding=finding, candidate_id=store.ANALYST_SELECTION, basis=basis, review_state="not_requested",
         request_hash=request_hash), who.user_id)
     audit(conn, who.user_id, "finding.create", "finding", fid, "created")
     return _view(store.load(conn, fid))
@@ -493,23 +567,29 @@ def finding_evidence(fid: str, request: Request, conn: Conn, who: Evidence,
                      limit: Annotated[int, Query(ge=1, le=MAX_EVIDENCE_PAGE)] = MAX_EVIDENCE_PAGE) -> EvidenceTrail:
     """Each event reference of the finding looked up again through the run's evidence lookup (same scope gate as
     GET /investigations/{job_id}/evidence). Expired run data or scope, unreachable sources and refused lookups are
-    reported per reference, with the reference kept."""
+    reported per reference, with the reference kept. A reference the live lookup cannot answer but that has an
+    unexpired preserved excerpt is `preserved` (as in the case references view and the report), the lookup's
+    status as the reason."""
     f = _finding(conn, who, fid, version)
     refs = f.finding.event_refs
+    excerpts = live_excerpts(conn, f.case_id)
     items = []
     for ref in refs[offset:offset + limit]:
         cited = tuple(i for i, c in enumerate(f.finding.claims) if ref in c.event_refs)
         try:
             v = runs.evidence_lookup(f.job_id, request, conn, who, source=ref.source_id, locator=ref.raw_locator,
                                      event_id=ref.source_event_id)
+            item = RefEvidence(ref=ref, claims=cited, status=str(v.status), reason=v.reason, link=v.link,
+                               event=v.event)
         except ApiError as e:
             if e.status_code not in (403, 424, 502):
                 raise
-            items.append(RefEvidence(ref=ref, claims=cited, status="unauthorized" if e.status_code == 403
-                                     else "unavailable", reason=e.envelope.code))
-            continue
-        items.append(RefEvidence(ref=ref, claims=cited, status=str(v.status), reason=v.reason, link=v.link,
-                                 event=v.event))
+            item = RefEvidence(ref=ref, claims=cited, status="unauthorized" if e.status_code == 403
+                               else "unavailable", reason=e.envelope.code)
+        if item.status != "found" and (eid := excerpts.get((f.job_id, preservation_key(ref)))):
+            item = RefEvidence(ref=ref, claims=cited, status="preserved", reason=item.reason or item.status,
+                               evidence_id=eid, link=item.link)
+        items.append(item)
     return EvidenceTrail(finding_id=fid, version=f.finding.version, job_id=f.job_id, total=len(refs), offset=offset,
                          items=tuple(items))
 

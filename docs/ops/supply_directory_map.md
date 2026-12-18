@@ -35,8 +35,8 @@ Fixed by task 01A; details and host preparation in `docs/ops/deploy.md`.
 |---|---|---|---|
 | `/var/argus/config/` | `/srv/argus/config/` | read-only | Site configuration (budgets, retention, sources, model routes). No production defaults ship in the image. |
 | `/var/argus/secrets/` | `/srv/argus/secrets/` (mode 0750, files 0440, group 10001) | read-only | One file per secret, referenced by name in config; never stored in the database or image. |
-| `/var/argus/findings/` | `/srv/argus/findings/` | read-write | Analyst-selected findings and exports. Back this up. |
-| `/var/argus/state/` | `/srv/argus/state/` | read-write | SQLite durable state. Back this up with findings. |
+| `/var/argus/findings/` | `/srv/argus/findings/` | read-write | Reserved; back it up with state. Findings and exports currently live in the database under `state/`. |
+| `/var/argus/state/` | `/srv/argus/state/` | read-write | SQLite durable state (cases, findings, reports, alerts, audit). Back this up. |
 | `/var/argus/scratch/` | tmpfs, `size=$ARGUS_SCRATCH_SIZE` (or a size-limited filesystem) | read-write | Per-job Polars/DuckDB spill; deleted on job completion, cancellation or recovery. Never backed up. |
 
 Internal CA bundle and framework snapshots get mount paths when their tasks (20A, 13A, 07A)

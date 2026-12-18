@@ -48,16 +48,17 @@ on the site.
 |---|---|---|---|
 | `/var/argus/config` | `config/` | read-only | Site configuration. No production defaults ship in the image. |
 | `/var/argus/secrets` | `secrets/` (dir 0750, files 0440, group 10001) | read-only | One file per secret, referenced by name. |
-| `/var/argus/findings` | `findings/` | read-write, uid 10001 | Analyst-selected findings and exports. Back up. |
+| `/var/argus/findings` | `findings/` | read-write, uid 10001 | Reserved; back up with `state/`. Current code keeps findings, report versions and exports in the database (`state/`; D-016 re-renders exports per download) and writes nothing here. |
 | `/var/argus/state` | `state/` | read-write, uid 10001 | SQLite durable state (`argus.sqlite3`) and the resume-cursor signing key (`cursor.key`, 0600, created on first use; replacing it invalidates open cursors). Back up together with `findings/`. |
 | `/var/argus/imports` (`ARGUS_IMPORT_DIR`, set by compose) | `imports/` | read-only | Designated file exports. A `file_export` source path must resolve (symlinks followed) to a regular file inside this directory; while unset, file export sources are refused (`import_dir_unset`). |
+| `/var/argus/frameworks-supply` (`ARGUS_FRAMEWORKS_IMPORT_DIR`, set by compose) | `frameworks-supply/` | read-only | Supplied ATT&CK/ATLAS snapshot files (copied from the supply directory, `supply_directory_map.md`). `POST /api/v1/frameworks/import` reads only inside it. Imported catalogs go to `state/frameworks/` (`ARGUS_FRAMEWORKS_DIR`, set by compose). May stay empty. |
 | `/var/argus/scratch` | none (tmpfs, `size=$ARGUS_SCRATCH_SIZE`) | read-write, uid 10001 | Per-job spill; deleted after each job. Never backed up. |
 | `/tmp` | none (tmpfs 64m) | read-write | Python temp files. The root filesystem is read-only. |
 
 Prepare the host once:
 
 ```bash
-sudo mkdir -p /srv/argus/{config,secrets,imports,findings,state}
+sudo mkdir -p /srv/argus/{config,secrets,imports,frameworks-supply,findings,state}
 sudo chown 10001:10001 /srv/argus/findings /srv/argus/state
 sudo chgrp 10001 /srv/argus/secrets && sudo chmod 0750 /srv/argus/secrets
 ```
@@ -75,7 +76,7 @@ Security settings (secret files and rotation, internal CA, egress allowlist synt
 matrix, failure codes): `docs/ops/security_configuration.md`. Compose sets `ARGUS_ALERTS_PRODUCTION_ENABLED:
 "false"` explicitly (D-014) and passes `ARGUS_EGRESS_ALLOWLIST` / `ARGUS_EGRESS_HTTP_ALLOWLIST` from the host
 environment (default `[]`, deny all). `ARGUS_CA_BUNDLE` is a commented line: put the PEM in `config/` and uncomment;
-leave it unset rather than empty.
+an empty value is treated as unset.
 
 ## 3. Run
 

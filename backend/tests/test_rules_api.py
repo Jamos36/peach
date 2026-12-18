@@ -314,10 +314,12 @@ def test_shadow_failure_leaves_the_job_outcome(env, monkeypatch):
 
 
 def test_shadow_is_wired_into_both_pipeline_runners(env):
-    from argus.jobs import runners
+    from argus.pipeline import KIND as SINGLE
+    from argus.pipeline.planner import KIND as PLANNED
 
-    src = Path(runners.__file__).read_text()
-    assert "with_shadow" in src and "with_rule_shadow(with_discovery(with_analysis(" in src
+    # rules and alerts enabled (MODULES): shadow, then rollout, wrap both pipeline kinds (21B-M3: per registry)
+    for kind in (SINGLE, PLANNED):
+        assert env.app.state.runners[kind].run.__qualname__.startswith("with_rollout.")
 
 
 # Publication guard on every alert path ------------------------------------------------------------------------

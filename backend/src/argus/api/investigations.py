@@ -9,6 +9,7 @@ from pydantic import Field
 from argus.auth import Conn, Principal, load_in_scope, require
 from argus.contracts import Contract, ErrorEnvelope, IllegalTransition, JobState, RunPlan, transition
 from argus.db import audit
+from argus.db.idempotency import serialize
 from argus.jobs import (
     WORKER_OWNED,
     IdempotencyConflict,
@@ -48,6 +49,7 @@ def launch(body: Launch, response: Response, conn: Conn, who: Writer,
     run_id is replaced by a server-chosen one (the contract field stays; any client value is ignored)."""
     if not idempotency_key:
         raise ApiError(400, "idempotency_key_required", "Idempotency-Key header is required")
+    serialize(conn)  # replay check and insert as one unit (concurrent identical requests replay)
     if body.plan.actor != who.username:
         raise ApiError(422, "actor_mismatch", "plan actor must be the authenticated user")
     load_in_scope(conn, who, "case", body.case_id, action="job.create")

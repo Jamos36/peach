@@ -196,3 +196,20 @@ def test_schema_check_cli_against_db_backup_and_source_tree(tmp_path, capsys):
         (gap / name).write_text("")
     assert schema_check.main(["--db", db, "--migrations", str(gap)]) == 1
     assert schema_check.latest_migration(MIGRATIONS) == len(list(MIGRATIONS.glob("[0-9][0-9][0-9][0-9]_*.sql")))
+
+
+def test_framework_catalogs_and_local_mappings_round_trip(tmp_path):
+    src = make_root(tmp_path / "src")
+    fw = src / "state" / "frameworks"
+    (fw / "attack").mkdir(parents=True)
+    (fw / "attack" / "17.1.json").write_text('{"catalog": "attack"}', encoding="utf-8")
+    (fw / "local_mappings.json").write_text('{"version": 1}', encoding="utf-8")
+    path = backup.backup(src, tmp_path / "out", "0.1.0")
+    with tarfile.open(path) as tar:
+        names = set(tar.getnames())
+    assert {"state/frameworks/attack/17.1.json", "state/frameworks/local_mappings.json"} <= names
+    dst = tmp_path / "dst"
+    dst.mkdir()
+    restore.restore(path, dst)
+    assert (dst / "state" / "frameworks" / "local_mappings.json").read_text() == '{"version": 1}'
+    assert (dst / "state" / "frameworks" / "attack" / "17.1.json").exists()

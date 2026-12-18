@@ -10,10 +10,8 @@ from datetime import datetime
 
 from argus.contracts import IllegalTransition, JobRecord, JobState, RunPlan, config_hash, transition
 from argus.db import now_utc, ts
-
-
-class IdempotencyConflict(Exception):
-    """The key was already used by this caller for a different request."""
+from argus.db.idempotency import IdempotencyConflict as IdempotencyConflict  # re-exported
+from argus.db.idempotency import replay, serialize
 
 
 class RunIdConflict(Exception):
@@ -61,14 +59,14 @@ def create_job(conn: sqlite3.Connection, case_id: str, plan: RunPlan, created_by
                now: datetime | None = None, kind: str = "investigation") -> tuple[sqlite3.Row, bool]:
     """Create a draft job, or return the existing one for a repeated key. Returns (row, created).
 
-    `kind` selects the worker runner (argus.worker). Raises IdempotencyConflict or RunIdConflict.
+    `kind` selects the worker runner (argus.worker). Raises IdempotencyConflict or RunIdConflict. The check and
+    the insert are serialized (argus.db.idempotency), so a concurrent identical request replays the winner.
     """
     request_hash = config_hash({"case_id": case_id, "plan": plan.model_dump(mode="json")})
+    serialize(conn)
     existing = conn.execute("SELECT * FROM jobs WHERE created_by = ? AND idempotency_key = ?",
                             (created_by, idempotency_key)).fetchone()
-    if existing:
-        if existing["request_hash"] != request_hash:
-            raise IdempotencyConflict
+    if replay(existing["request_hash"] if existing else None, request_hash):
         return existing, False
     job_id, at = f"job-{uuid.uuid4().hex}", ts(now or now_utc())
     try:
@@ -78,13 +76,10 @@ def create_job(conn: sqlite3.Connection, case_id: str, plan: RunPlan, created_by
                      (job_id, case_id, plan.run_id, plan.model_dump_json(), plan.config_hash, JobState.draft,
                       created_by, idempotency_key, request_hash, at, at, kind))
     except sqlite3.IntegrityError:
-        if not conn.execute("SELECT 1 FROM jobs WHERE created_by = ? AND idempotency_key = ?",
-                            (created_by, idempotency_key)).fetchone():
-            if conn.execute("SELECT 1 FROM jobs WHERE run_id = ?", (plan.run_id,)).fetchone():
-                raise RunIdConflict from None
-            raise
-        # Same key committed concurrently: resolve against that row.
-        return create_job(conn, case_id, plan, created_by, idempotency_key, now, kind)
+        # The key cannot collide here (checked under the write lock), so this is the run_id.
+        if conn.execute("SELECT 1 FROM jobs WHERE run_id = ?", (plan.run_id,)).fetchone():
+            raise RunIdConflict from None
+        raise
     return get_job(conn, job_id), True
 
 

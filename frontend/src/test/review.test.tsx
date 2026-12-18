@@ -300,12 +300,27 @@ describe("budget stop", () => {
     expect(calls.filter((c) => c.key.startsWith("PATCH"))).toHaveLength(1);
   });
 
-  it("explains a model budget stop without offering a resume, and stays hidden for other stops", async () => {
-    route({ ...base, "GET /investigations/job-1/usage": () => ({ body: { ...USAGE, totals: { ...USAGE.totals, input_tokens: 600, output_tokens: 400, requests: 4 }, budget: { tokens: 1000, requests: null, tokens_remaining: 0, requests_remaining: null } } }) });
-    const { rerender } = render(<BudgetStop jobId="job-1" state="partial" errorCode="inference_budget_exhausted" reason={null} windowsCommitted={1} windowsTotal={3} onChanged={() => {}} />);
+  it("offers a revised model budget on a model budget stop, and stays hidden for other stops", async () => {
+    const calls = route({ ...base, "GET /investigations/job-1/usage": () => ({ body: { ...USAGE, totals: { ...USAGE.totals, input_tokens: 600, output_tokens: 400, requests: 4 }, budget: { tokens: 1000, requests: null, tokens_remaining: 0, requests_remaining: null } } }),
+      "GET /investigations/job-1/budgets": () => ({ body: { ...BUDGETS, original: { max_tokens: 1000 }, current: { max_tokens: 1000 }, tokens_spent: 1000, model_requests_spent: 4 } }),
+      "PATCH /investigations/job-1/budgets": () => ({ body: { ...BUDGETS, revision: 1 } }),
+      "POST /investigations/job-1/resume": () => ({ body: { job_id: "job-1", state: "queued" } }) });
+    const changed = vi.fn();
+    const { rerender } = render(<BudgetStop jobId="job-1" state="partial" errorCode="inference_budget_exhausted" reason={null} windowsCommitted={1} windowsTotal={3} onChanged={changed} />);
     expect(screen.getByRole("heading", { name: "Stopped at the model budget" })).toBeTruthy();
     expect(within(await screen.findByRole("table")).getByText("Model tokens").closest("tr")!.hasAttribute("data-at-limit")).toBe(true);
-    expect(screen.queryByRole("button", { name: /Resume/ })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Resume with revised budget…" }));
+    // only the model budgets are offered for a model budget stop
+    expect(screen.getByLabelText("Max model tokens")).toBeTruthy();
+    expect(screen.getByLabelText("Max model requests")).toBeTruthy();
+    expect(screen.queryByLabelText("Max rows")).toBeNull();
+    await user.type(screen.getByLabelText("Max model tokens"), "2000");
+    await user.type(screen.getByLabelText("Reason for the revision"), "reason-m");
+    await user.click(screen.getByRole("button", { name: "Save revision and resume" }));
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+    const writes = calls.filter((c) => !c.key.startsWith("GET"));
+    expect(writes[0]!.body).toEqual({ budgets: { max_tokens: 2000 }, reason: "reason-m", expected_revision: 0 });
     rerender(<BudgetStop jobId="job-1" state="paused" errorCode="analyst_paused" reason={null} windowsCommitted={1} windowsTotal={3} onChanged={() => {}} />);
     expect(screen.queryByRole("heading", { name: /Stopped|Paused at/ })).toBeNull();
     expect(budgetStop({ state: "paused", error_code: "scratch_quota_exceeded" })).toBe("server_limit");

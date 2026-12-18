@@ -66,6 +66,7 @@ describe("selection summary", () => {
 describe("multi-subject flow", () => {
   it("records a pasted selection, then launches once its scope is approved", async () => {
     const launches: { key: string | null; body: unknown }[] = [];
+    const estimates: unknown[] = [];
     let created: unknown = null;
     const scoped = { ...SEL, method: "pasted" as const, seed: null, shortage: null, sample_size: null,
                      eligible_count: null, roster: null, filters: null, as_of: null, exclusions: [],
@@ -80,6 +81,11 @@ describe("multi-subject flow", () => {
       "POST /cases/case-1/selections": (init) => {
         created = JSON.parse(String(init?.body));
         return { status: 201, body: scoped };
+      },
+      "POST /selections/sel-1/estimate": (init) => {
+        estimates.push(JSON.parse(String(init?.body)));
+        return { body: { selection_id: "sel-1", interval: SCOPE.interval, windows: 2, sources: [
+          { source_id: "src-1", windows: 2, rows: null, transfer_bytes: 1024, queries: null, basis: ["basis-1"], unknown: ["rows", "queries"], truncated: false, warnings: [] }] } };
       },
       "POST /selections/sel-1/launch": (init) => {
         launches.push({ key: new Headers(init?.headers).get("Idempotency-Key"), body: JSON.parse(String(init?.body)) });
@@ -96,8 +102,15 @@ describe("multi-subject flow", () => {
     expect(created).toEqual({ method: "pasted", text: "subj-a subj-b subj-a" });
     expect(await screen.findByText("Selected subjects")).toBeTruthy();
     await user.type(await screen.findByLabelText("Reason"), "reason-a");
+    await user.selectOptions(screen.getByLabelText("Analysis depth"), "exhaustive");
+    expect(screen.queryByRole("button", { name: "Launch test run" })).toBeNull(); // estimate first (21B)
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    const panel = await screen.findByRole("region", { name: /Estimate: src-1/ });
+    expect(within(panel).getAllByText("Unknown")).toHaveLength(2);
+    expect(estimates).toEqual([{ scope_id: "scope-1", source_ids: ["src-1"], interval: SCOPE.interval, budgets: {} }]);
     await user.click(screen.getByRole("button", { name: "Launch test run" }));
     expect(launches).toHaveLength(1);
+    expect(launches[0]!.body).toMatchObject({ analysis_mode: "exhaustive" });
     expect(launches[0]!.key).toMatch(/^[0-9a-f]{32}$/);
     expect(launches[0]!.body).toMatchObject({ source_ids: ["src-1"], reason: "reason-a", test: true });
   });

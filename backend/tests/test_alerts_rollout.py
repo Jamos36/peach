@@ -4,7 +4,6 @@ warning per pause. Production stays off by default: every test except the explic
 zero alerts. Structural fixtures only (opaque tokens, inline deviations stored for a tmp job)."""
 
 import sqlite3
-from pathlib import Path
 
 import pytest
 from test_discovery_api import ANALYTICS, API, DAY, dev, make_env
@@ -186,10 +185,10 @@ def test_unset_global_ceiling_creates_nothing(env):
 def test_runner_wiring_creates_nothing_with_the_shipped_settings(env):
     rid = active_rule(env)
     live_run(env)
-    from argus.jobs import runners
+    from argus.pipeline import KIND as SINGLE
 
-    src = Path(runners.__file__).read_text()
-    assert "with_rule_rollout(with_rule_shadow(with_discovery(with_analysis(" in src
+    # rules and alerts enabled: rollout is the outermost job layer (21B-M3: wired per registry)
+    assert env.app.state.runners[SINGLE].run.__qualname__.startswith("with_rollout.")
     wrapped = with_rollout(Runner(run=lambda ctx: Outcome.complete()), env.db, settings=lambda: OFF,
                            publisher=lambda: env.spy, discovery_config=lambda: env.app.state.discovery_config)
     ctx = Ctx(env.job)

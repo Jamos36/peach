@@ -211,8 +211,11 @@ def test_failed_window_is_a_gap_not_zero_and_resume_retries_only_it(tmp_path):
     assert (row["state"], row["windows_committed"]) == ("complete", 5)
     assert [r.interval.start.date().isoformat() for r in adapter.requests] == ["2026-01-03"]  # committed skipped
     assert _meta(db, job_id)["2026-01-03"]["events"] == 1
-    assert len(out[0].expired_windows) == 4  # earlier attempt's features expired with its scratch
-    assert out[0].subject_days["window_start"].unique().to_list() == [T0 + timedelta(days=2)]
+    # 21A-D1: the earlier attempt's committed windows keep their features (durable for the job, not the attempt)
+    assert out[0].expired_windows == ()
+    assert out[0].subject_days["window_start"].unique().sort().to_list() == [T0 + timedelta(days=d) for d in range(5)]
+    again = _day(out[0], "2026-01-03")
+    assert (again["coverage_state"], again["events"]) == ("examined", 1)
 
 
 def test_truncated_and_rejected_windows_are_partial_coverage(tmp_path):

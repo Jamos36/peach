@@ -68,7 +68,7 @@ def env(tmp_path):
     (cfg / "sources" / "def-1.json").write_text(json.dumps(definition()))
     (cfg / "sources" / "def-2.json").write_text(json.dumps(definition(required=("res",))))
     s = Settings(state_dir=tmp_path / "state", scratch_dir=tmp_path / "scratch", config_dir=cfg, import_dir=imp,
-                 worker_in_process=False, enabled_modules=frozenset({"file_export"}), scratch_quota_bytes=1_000_000,
+                 worker_in_process=False, enabled_modules=frozenset({"file_export", "reports"}), scratch_quota_bytes=1_000_000,
                  scratch_total_bytes=10_000_000, pipeline_memory_bytes=50_000_000, pipeline_batch_rows=50)
     app = create_app(s)
     app.state.adapter_factory = spy = Spy()

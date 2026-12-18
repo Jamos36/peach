@@ -31,11 +31,14 @@ from argus.analytics import (
     compare,
 )
 from argus.analytics.store import context, load, query, query_changes, query_peers, series
+from argus.api.deps import require_module
 from argus.api.errors import ApiError
 from argus.auth import Conn, Principal, load_in_scope, require
 from argus.contracts import Contract, ErrorEnvelope
 
-router = APIRouter(prefix="/api/v1", responses={"default": {"model": ErrorEnvelope}})
+# 21B: every route answers 424 module_unavailable while the analytics module is not available; stored rows are kept.
+router = APIRouter(prefix="/api/v1", responses={"default": {"model": ErrorEnvelope}},
+                   dependencies=[Depends(require_module("analytics"))])
 
 Reader = Annotated[Principal, Depends(require("investigations.read"))]
 MAX_PAGE = 1000

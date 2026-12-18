@@ -80,9 +80,27 @@ def create_user(conn: sqlite3.Connection, username: str, password: str, roles: s
 
 
 def authenticate(conn: sqlite3.Connection, username: str, password: str) -> str | None:
+    """The user id when the password matches. Disabled accounts authenticate too; callers refuse them
+    (`is_disabled`) so a refusal can be audited without revealing the account state to the client."""
     row = conn.execute("SELECT id, password_hash FROM users WHERE username = ?", (username,)).fetchone()
     ok = verify_password(password, row["password_hash"] if row else _DUMMY_HASH)
     return row["id"] if row and ok else None
+
+
+def is_disabled(conn: sqlite3.Connection, user_id: str) -> bool:
+    row = conn.execute("SELECT disabled_at FROM users WHERE id = ?", (user_id,)).fetchone()
+    return row is None or row[0] is not None
+
+
+def set_password(conn: sqlite3.Connection, user_id: str, password: str, must_change: bool) -> None:
+    conn.execute("UPDATE users SET password_hash = ?, must_change_password = ? WHERE id = ?",
+                 (hash_password(password), int(must_change), user_id))
+
+
+def revoke_sessions(conn: sqlite3.Connection, user_id: str, keep_token: str | None = None) -> int:
+    """End every session of the account (except `keep_token`); effective on the next request. Returns the count."""
+    keep = _token_hash(keep_token) if keep_token else ""
+    return conn.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (user_id, keep)).rowcount
 
 
 # Login throttling -----------------------------------------------------------------------------------------
@@ -180,13 +198,18 @@ class Principal:
     username: str
     roles: frozenset[str]
     permissions: frozenset[str]
+    must_change_password: bool = False  # after an admin reset: only /auth/me, /auth/password, /auth/logout
 
 
 def principal_for_token(conn: sqlite3.Connection, token: str, now: datetime | None = None) -> Principal | None:
-    row = conn.execute("SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id "
-                       "WHERE s.token_hash = ? AND s.expires_at > ?",
+    row = conn.execute("SELECT u.id, u.username, u.must_change_password FROM sessions s "
+                       "JOIN users u ON u.id = s.user_id "
+                       "WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled_at IS NULL",
                        (_token_hash(token), ts(now or now_utc()))).fetchone()
-    return _principal(conn, row["id"], row["username"]) if row else None
+    if row is None:
+        return None
+    p = _principal(conn, row["id"], row["username"])
+    return Principal(p.user_id, p.username, p.roles, p.permissions, bool(row["must_change_password"]))
 
 
 def principal_for_user(conn: sqlite3.Connection, user_id: str) -> Principal | None:
@@ -225,11 +248,17 @@ def request_token(request: Request) -> str | None:
     return request.cookies.get(SESSION_COOKIE)
 
 
+# Reachable while the account must change its password (admin reset, 21B).
+PASSWORD_CHANGE_PATHS = frozenset({"/api/v1/auth/me", "/api/v1/auth/password", "/api/v1/auth/logout"})
+
+
 def current_principal(request: Request, conn: Conn) -> Principal:
     token = request_token(request)
     principal = principal_for_token(conn, token) if token else None
     if principal is None:
         raise ApiError(401, "unauthenticated", "authentication required")
+    if principal.must_change_password and request.url.path not in PASSWORD_CHANGE_PATHS:
+        raise ApiError(403, "password_change_required", "change the one-time password before continuing")
     return principal
 
 

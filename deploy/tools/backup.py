@@ -9,6 +9,7 @@ uid 10001. Writes `<out>/argus-backup-<UTC stamp>-schema<N>.tar.gz` containing
     state/argus.sqlite3     consistent copy through the SQLite online backup API (safe while ARGUS runs)
     findings/...            analyst-selected findings and exports
     config/...              site configuration, minus anything that looks like a credential
+    state/frameworks/...    imported framework catalogs and local policy mappings
 
 Never included: the secrets mount, `state/cursor.key` (resume-cursor signing key; restore.py keeps the target's
 key), `state/setup-token`, SQLite -wal/-shm files, scratch. Secrets are re-mounted from the site secret store
@@ -30,7 +31,7 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 DB_NAME = "argus.sqlite3"
@@ -78,7 +79,8 @@ def collect(root: Path, db_copy: Path) -> tuple[list[tuple[str, Path]], list[str
     """(archive name, file) pairs and excluded names. Symlinks are not followed and not archived."""
     files: list[tuple[str, Path]] = [(f"state/{DB_NAME}", db_copy)]
     excluded = [f"state/{n}" for n in STATE_EXCLUDED if (root / "state" / n).exists()]
-    for part in ("findings", "config"):
+    # Imported ATT&CK/ATLAS catalogs and local policy mappings live under state/frameworks (13A, 21B).
+    for part in ("findings", "config", "state/frameworks"):
         base = root / part
         if not base.is_dir():
             continue
@@ -102,7 +104,7 @@ def backup(root: Path, out_dir: Path, app_version: str, now: datetime | None = N
         raise FileNotFoundError(f"no state database at {db}")
     if out_dir.resolve().is_relative_to(root):
         raise ValueError("--out must be outside the ARGUS root")
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out_dir, prefix=".backup-") as tmp:
         db_copy = Path(tmp) / DB_NAME

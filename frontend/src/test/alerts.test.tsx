@@ -31,8 +31,13 @@ const QUEUE: AlertQueue = {
   ],
 };
 
+const reviewer = { user_id: "user-r", username: "rev-1", roles: ["alert_reviewer", "analyst"] };
+const analystOnly = { user_id: "user-a", username: "user-a", roles: ["analyst"] };
+
+/** Signed in as an analyst who is also an alert reviewer (a permitted combination, D-013) unless overridden. */
 function stubQueue(extra: Record<string, unknown> = {}) {
   return stubApi({
+    "/auth/me": { body: reviewer },
     "/modules": { body: modulesResponse([core, alertsMod]) },
     "/cases": { body: [{ case_id: "case-1", title: "case-title-1", owner_id: "user-1", created_at: "2026-01-01T00:00:00Z" }] },
     "/alerts": { body: QUEUE },
@@ -121,6 +126,23 @@ describe("alert queue", () => {
     expect(sent).toEqual({ alert_ids: ["alr-1", "alr-2"], action: "status", status: "in_review" });
   });
 
+  it("hides review controls from an analyst without the alert reviewer role", async () => {
+    stubQueue({ "/auth/me": { body: analystOnly } });
+    renderAt("/alerts");
+    const table = await screen.findByRole("table");
+    await userEvent.click(within(table).getByRole("button", { name: "Show 2026-01-04" }));
+    const row = table.querySelector('[data-alert-id="alr-2"]') as HTMLElement;
+    await userEvent.click(within(row).getByRole("button", { name: "Details" }));
+    await screen.findByRole("list", { name: "Alert evidence" });
+    const detail = within(screen.getByRole("region", { name: "Alert alr-2" }));
+    expect(detail.queryByLabelText("Move to")).toBeNull();
+    expect(detail.queryByLabelText("Assignee")).toBeNull();
+    expect(screen.getByLabelText("Add note")).toBeTruthy(); // analysts may add notes
+    await userEvent.click(screen.getByRole("checkbox", { name: /Select all 2 alerts of subj-a on 2026-01-04/ }));
+    const bar = screen.getByRole("form", { name: "Bulk actions" });
+    expect([...(within(bar).getByLabelText("Action") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["note"]);
+  });
+
   it("states the empty queue and how alerts are raised", async () => {
     stubQueue({ "/alerts": { body: { total: 0, production_enabled: false, groups: [] } } });
     renderAt("/alerts");
@@ -147,6 +169,7 @@ describe("raise alert from a finding", () => {
   it("needs a reason, keeps test mode by default and offers production only when authorized", async () => {
     let sent: unknown = null;
     stubApi({
+      "/auth/me": { body: analystOnly },
       "/modules": { body: modulesResponse([core, alertsMod]) },
       ...findingApi,
       "/alerts/publication": { body: { production_enabled: false } },
@@ -169,6 +192,15 @@ describe("raise alert from a finding", () => {
     await userEvent.click(within(form).getByRole("button", { name: "Raise alert" }));
     expect(await screen.findByText(/saved as a local test draft; nothing was sent anywhere/)).toBeTruthy();
     expect(sent).toEqual({ reason: "reason-9", mode: "test", finding_id: "fnd-1", finding_version: 2 });
+  });
+
+  it("is not offered to a role that cannot raise alerts", async () => {
+    stubApi({ "/auth/me": { body: { user_id: "user-r", username: "rev-1", roles: ["alert_reviewer"] } },
+              "/modules": { body: modulesResponse([core, alertsMod]) }, ...findingApi, "/alerts/publication": { body: { production_enabled: false } } });
+    renderAt("/findings/fnd-1");
+    await screen.findByRole("heading", { level: 1, name: "Finding" });
+    await screen.findByText("unc-1");
+    expect(screen.queryByRole("button", { name: "Raise alert" })).toBeNull();
   });
 
   it("is not offered when the alerts module is unavailable", async () => {

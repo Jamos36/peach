@@ -79,6 +79,7 @@ const CLEANUP = (ended: boolean) => ({ body: { job_id: "job-1", job_state: ended
 
 function stubRun(extra: Parameters<typeof stubApi>[0] = {}, state = "complete") {
   return stubApi({
+    "/auth/me": { body: { user_id: "user-a", username: "user-a", roles: ["analyst"] } },
     "/modules": { body: modulesResponse([core, srcMod]) },
     [J]: { body: runBody(state) }, [`${J}/progress`]: progress(state), [`${J}/timeline`]: { body: TIMELINE },
     [`${J}/deviations`]: { body: DEVS }, [`${J}/changes`]: { body: CHANGES }, [`${J}/candidates`]: { body: CANDS },
@@ -255,6 +256,42 @@ describe("keep as finding", () => {
     expect(posts[1]!.key).toBe(posts[0]!.key);
     expect(posts[1]!.body).toEqual({ candidate_id: "cand-1", reason: "reason-1", claims: [], disposition: "pending", novelty: "low",
                                      evidence: [{ source_id: "src-1", source_event_id: "ev-4", raw_locator: "row:4" }] });
+  });
+});
+
+describe("keep a finding without a ranked window (21B)", () => {
+  async function openDay() {
+    await openRun();
+    await userEvent.click(screen.getByRole("button", { name: "Table" }));
+    await userEvent.click(screen.getByRole("button", { name: "Open 2026-01-04" }));
+    return await screen.findByRole("complementary", { name: /Evidence: 2026-01-04 UTC/ });
+  }
+
+  it("keeps analyst-selected events of a day as a finding with an analyst-selection basis", async () => {
+    let sent: unknown = null;
+    stubRun({
+      [`POST ${J}/findings/selection`]: (init) => { sent = JSON.parse(String(init?.body)); return { status: 201, body: { finding: { finding_id: "fnd-9", version: 1 } } }; },
+    });
+    const drawer = await openDay();
+    const form = within(drawer).getByRole("form", { name: /Keep as finding: subj-a, 2026-01-04 UTC/ });
+    expect(within(form).getByText(/No ranked window covers this day/)).toBeTruthy();
+    await userEvent.click(within(form).getByRole("button", { name: "Keep as finding" }));
+    expect(within(form).getByText("Give the reason for keeping this finding.")).toBeTruthy();
+    expect(within(form).getByText(/Select at least one event/)).toBeTruthy();
+    await userEvent.type(within(form).getByLabelText("Reason (required)"), "reason-9");
+    await userEvent.click(await within(drawer).findByRole("checkbox", { name: /Use row:4 as finding evidence/ }));
+    await userEvent.click(within(form).getByRole("button", { name: "Keep as finding" }));
+    expect(await within(drawer).findByRole("link", { name: "Open finding fnd-9" })).toBeTruthy();
+    expect(sent).toEqual({ subject_ref: "subj-a", period: { start: "2026-01-04T00:00:00Z", end: "2026-01-05T00:00:00Z" },
+                           reason: "reason-9", disposition: "pending",
+                           evidence: [{ source_id: "src-1", source_event_id: "ev-4", raw_locator: "row:4" }] });
+  });
+
+  it("is not offered to a role that cannot write investigations", async () => {
+    stubRun({ "/auth/me": { body: { user_id: "user-r", username: "rev-1", roles: ["alert_reviewer"] } } });
+    const drawer = await openDay();
+    await within(drawer).findByText(/Read live from the source/);
+    expect(within(drawer).queryByRole("button", { name: "Keep as finding" })).toBeNull();
   });
 });
 

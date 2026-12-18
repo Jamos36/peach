@@ -24,7 +24,8 @@ def _bearer(conn, user_id):
 
 @pytest.fixture
 def world(tmp_path):
-    app = create_app(Settings(state_dir=tmp_path / "state", session_cookie_secure=False))
+    app = create_app(Settings(state_dir=tmp_path / "state", session_cookie_secure=False,
+                              enabled_modules=frozenset({"reports"})))  # /exports is module-gated (21B-M2)
     with app.state.db.transaction() as conn:
         admin = create_user(conn, "admin-1", PW, {"admin"})
         a = create_user(conn, "user-a", PW, {"analyst"})
@@ -177,3 +178,15 @@ def test_compatible_role_combinations_are_allowed(world, roles):
     r = world["client"].post("/api/v1/admin/users", json={"username": "user-x", "password": PW, "roles": roles},
                              headers=world["h"]["admin"])
     assert r.status_code == 201 and r.json()["roles"] == sorted(roles)
+
+
+def test_me_lists_the_permissions_of_the_user_roles(world):
+    """21B: the interface hides controls a role cannot use; /auth/me reports the role permissions (server still
+    enforces every route)."""
+    c, h = world["client"], world["h"]
+    analyst = c.get("/api/v1/auth/me", headers=h["a"]).json()
+    approver = c.get("/api/v1/auth/me", headers=h["approver"]).json()
+    assert "investigations.write" in analyst["permissions"] and "scopes.approve" not in analyst["permissions"]
+    assert {"scopes.approve", "rules.rollout"} <= set(approver["permissions"])
+    assert "investigations.read" not in approver["permissions"]
+    assert analyst["permissions"] == sorted(analyst["permissions"])

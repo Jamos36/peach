@@ -8,9 +8,11 @@ from .candidates import Candidate
 
 
 def publication_block(item: Candidate | object) -> str:
-    """Why `item` cannot publish: isolated_deviation (one baseline deviation, one source, one day) or
-    discovery_only (any other discovery basis)."""
+    """Why `item` cannot publish: isolated_deviation (one baseline deviation, one source, one day),
+    analyst_selection (a finding kept from analyst-selected evidence, 21B) or discovery_only (any other basis)."""
     basis = getattr(item, "basis", None)
+    if getattr(basis, "kind", None) == "analyst_selection":
+        return "analyst_selection"
     if isinstance(basis, Candidate):  # a stored finding keeps its candidate as basis
         basis = basis.basis
     return "isolated_deviation" if basis == "isolated_deviation" else "discovery_only"

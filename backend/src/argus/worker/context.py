@@ -30,12 +30,14 @@ from typing import TYPE_CHECKING
 
 from argus import perf
 from argus.contracts import JobState, RunPlan
-from argus.db import retention_expiry, ts
+from argus.db import Database, retention_expiry, ts
 from argus.jobs.budgets import effective_plan
 
 from .logs import event
 
 if TYPE_CHECKING:
+    from argus.settings import Settings
+
     from . import Worker
 
 
@@ -168,6 +170,16 @@ class JobContext:
         self.run_id = plan.run_id
         self._scratch = scratch
 
+    @property
+    def settings(self) -> "Settings":
+        """The worker's settings (e.g. for the deployment key under state_dir)."""
+        return self._worker.settings
+
+    @property
+    def db(self) -> Database:
+        """The state database, for reading this job's own durable rows (e.g. its committed window features)."""
+        return self._worker.db
+
     # Scratch --------------------------------------------------------------------------------------------
 
     @property
@@ -231,12 +243,15 @@ class JobContext:
         return window.key in self.committed()
 
     def commit_window(self, window: Window, meta: Meta, cursor: str | None = None,
-                      subjects: Sequence[SubjectCoverage] = ()) -> bool:
+                      subjects: Sequence[SubjectCoverage] = (),
+                      on_commit: Callable[[sqlite3.Connection], None] | None = None) -> bool:
         """Atomically record a finished window with its result counts and advance measured progress.
 
         `subjects` (05C, optional): per-subject coverage of the window, stored with the checkpoint and deleted
-        with it. Fenced by the job and worker leases (raises LeaseLost). Returns False if the window was already
-        committed (nothing changes, nothing is double counted).
+        with it. `on_commit` (optional): writes rows that belong to the checkpoint (e.g. the window's durable
+        features, 21A-D1) on the same connection, inside the same transaction, after the checkpoint row exists.
+        Fenced by the job and worker leases (raises LeaseLost). Returns False if the window was already
+        committed (nothing changes, nothing is double counted, `on_commit` is not called).
         """
         for key, value in meta.items():
             if not key.isidentifier() or not (value is None or isinstance(value, (bool, int, float))):
@@ -262,6 +277,8 @@ class JobContext:
                              "events, reason) VALUES (?, ?, ?, ?, ?, ?, ?)",
                              [(self.job_id, *window.key, s.subject_ref, s.state, s.events, s.reason)
                               for s in subjects])
+            if on_commit is not None:
+                on_commit(conn)
         return True
 
     def record_window_gap(self, window: Window, cause: str, code: str | None = None) -> None:

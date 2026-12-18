@@ -8,6 +8,7 @@ import { rollout, type RolloutOverview, type RuleRollout } from "../../api/rollo
 import { DataTable, type Column } from "../../components/DataTable";
 import { useLoad } from "../../components/Load";
 import { Chip, ErrorText, formatTime } from "../../components/ui";
+import { useCan } from "../../auth";
 
 const REASON: Record<string, string> = {
   test_run: "test run", production_disabled: "production off", global_paused: "all paused", paused: "rule paused",
@@ -27,6 +28,7 @@ export function RolloutPanel() {
   const [load, reload] = useLoad(fetch);
   const [error, setError] = useState<ReturnType<typeof describeError> | null>(null);
   const [reason, setReason] = useState("");
+  const canResume = useCan("rules.rollout"); // resuming needs an approver; pausing is open to rules.pause holders
   const act = (p: Promise<unknown>) => {
     setError(null);
     p.then(reload, (e: unknown) => setError(describeError(e)));
@@ -61,7 +63,8 @@ export function RolloutPanel() {
     { key: "act", header: "Action", value: () => "",
       render: (r) => r.activation.state === "active"
         ? <button type="button" className="button" onClick={() => act(rollout.pause(r.rule_id, "paused from the rules page"))}>Pause</button>
-        : <button type="button" className="button" onClick={() => act(rollout.resume(r.rule_id))}>Resume</button> },
+        : canResume ? <button type="button" className="button" onClick={() => act(rollout.resume(r.rule_id))}>Resume</button>
+        : <span className="muted">An approver resumes</span> },
   ];
   return (
     <section aria-labelledby={id} className="rollout-panel">
@@ -76,7 +79,8 @@ export function RolloutPanel() {
         <p role="status">
           <Chip tone="warn">All rule publishers paused</Chip>{" "}
           {o.global_control.reason ?? ""}{" "}
-          <button type="button" className="button" onClick={() => act(rollout.resumeAll())}>Resume all</button>
+          {canResume ? <button type="button" className="button" onClick={() => act(rollout.resumeAll())}>Resume all</button>
+            : <span className="muted">An approver resumes all rule publishers.</span>}
         </p>
       ) : (
         <form className="form inline-form" onSubmit={pauseAll}>

@@ -296,6 +296,8 @@ describe("explorer tracks, layers and notes", () => {
     const chart = await openExplorer();
     await waitFor(() => expect(cellAt(chart, "2023-01-01T00:00:00.000Z")).toBeTruthy());
     const panel = screen.getByRole("region", { name: "Analyst notes" });
+    // 21B: the difference from case notes is stated where the notes are written
+    expect(within(panel).getByText(/can be edited and deleted.*case notes are append-only/)).toBeTruthy();
     await userEvent.type(within(panel).getByLabelText("Note"), "note-1");
     await userEvent.click(within(panel).getByRole("button", { name: "Add note" }));
     await waitFor(() => expect(chart.querySelector('[data-kind="note"][data-note="ann-1"]')).toBeTruthy());

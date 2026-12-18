@@ -61,6 +61,7 @@ export function NotesPanel({ job, subject, sources, view, cursor, notes, error, 
     <section className="ex-panel ex-layer-note" aria-labelledby="ex-notes-h">
       <h3 id="ex-notes-h" className="section-title">Analyst notes</h3>
       <p className="hint">Your own notes on a time point or window, kept with the case. They are never evidence and change no record, count or finding.</p>
+      <p className="hint">Timeline notes can be edited and deleted; case notes are append-only (a correction is added as a new note).</p>
       <form className="stack" onSubmit={add}>
         <label className="field">Note
           <textarea value={text} onChange={(e) => setText(e.target.value)} maxLength={2000} rows={2} required />

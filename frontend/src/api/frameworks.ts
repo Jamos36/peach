@@ -150,3 +150,102 @@ export const frameworks = {
   cell: (fw: FrameworkName, id: string, version: string | null, signal?: AbortSignal) =>
     request<CellDetail>("GET", `/frameworks/${fw}/matrix/${enc(id)}${q(version)}`, { signal }),
 };
+
+// Finding mappings (13B): backend/src/argus/frameworks/mapping.py and api/frameworks_routes.py. Suggestions and
+// facts are recomputed per request and never stored; only decisions are, on a new finding version.
+
+export interface MappingFact {
+  fact_id: string;
+  kind: string;
+  value: string;
+  category: string;
+  origin: string;
+}
+
+export type MappingSource = "rule" | "model" | "analyst";
+
+export interface MappingSuggestion {
+  framework: FrameworkName;
+  external_id: string;
+  name: string;
+  kind: string;
+  source: MappingSource;
+  rule_id: string | null;
+  matched_facts: string[];
+  contrary_facts: string[];
+  rationale: string | null;
+  snapshot: SnapshotRef;
+}
+
+export interface MappingRejected {
+  framework: string;
+  external_id: string;
+  source: MappingSource;
+  rule_id: string | null;
+  reason: string;
+  detail: string[];
+}
+
+export interface MappingModelState {
+  state: "not_requested" | "unavailable" | "failed" | "complete" | "abstained" | "skipped";
+  reason: string | null;
+  provenance: { provider: string; model: string } | null;
+}
+
+export interface MappingResult {
+  state: "suggested" | "abstained" | "unavailable";
+  reasons: string[];
+  catalogs: Partial<Record<FrameworkName, SnapshotRef | null>>;
+  local_mappings_version: number;
+  facts: MappingFact[];
+  missing: string[];
+  suggestions: MappingSuggestion[];
+  rejected: MappingRejected[];
+  model: MappingModelState;
+}
+
+export interface FindingMapping {
+  framework: FrameworkName;
+  technique_id: string;
+  catalog_version: string;
+  catalog_sha256: string | null;
+  analyst_decision: "pending" | "accepted" | "rejected";
+  matched_facts: string[];
+  contrary_facts: string[];
+  source: MappingSource | null;
+  rule_id: string | null;
+  edited_from: string | null;
+  decided_by: string | null;
+  decided_at: string | null;
+  note: string | null;
+}
+
+export interface MappingsView {
+  finding_id: string;
+  version: number;
+  latest_version: number;
+  catalogs: Partial<Record<FrameworkName, SnapshotRef | null>>;
+  mappings: { mapping: FindingMapping; snapshot_active: boolean }[];
+}
+
+export interface MappingDecision {
+  framework: FrameworkName;
+  external_id: string;
+  decision: "accepted" | "rejected";
+  source: MappingSource;
+  rule_id?: string | null;
+  edited_from?: string | null;
+  matched_facts?: string[];
+  contrary_facts?: string[];
+  note?: string | null;
+}
+
+export const mappingsApi = {
+  list: (fid: string, signal?: AbortSignal) => request<MappingsView>("GET", `/findings/${enc(fid)}/mappings`, { signal }),
+  suggest: (fid: string, model: boolean) =>
+    request<MappingResult>("POST", `/findings/${enc(fid)}/mappings/suggest${model ? "?model=true" : ""}`),
+  /** A new finding version; 409 version_conflict when `baseVersion` is not the latest, 422 mapping_rejected for an
+   *  unknown, retired or unsupported ID. */
+  decide: (fid: string, baseVersion: number, decisions: MappingDecision[]) =>
+    request<unknown>("POST", `/findings/${enc(fid)}/mappings/decide`, { body: { base_version: baseVersion, decisions } }),
+};

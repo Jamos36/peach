@@ -23,6 +23,7 @@ from pydantic import Field, NonNegativeInt
 from argus.auth import Conn, Principal, load_in_scope, require
 from argus.cases.scopes import ScopeDenied
 from argus.contracts import (
+    AnalysisMode,
     Budgets,
     Contract,
     CoverageRecord,
@@ -39,6 +40,7 @@ from argus.contracts import (
     UtcDatetime,
 )
 from argus.db import SourceConfig, audit, list_sources
+from argus.db.idempotency import serialize
 from argus.jobs import (
     Investigation,
     planning,
@@ -50,6 +52,7 @@ from argus.jobs.binding import (
     check_plan_scope,
 )
 from argus.pipeline import KIND, day_windows
+from argus.pipeline.planner import KIND as PLANNED
 
 from .errors import ApiError
 from .settings_routes import SourceStatus, source_statuses
@@ -78,6 +81,9 @@ class SingleSourceDraft(Contract):
     interval: Interval
     budgets: Budgets = Budgets()
     test: bool = True
+    # 21B: an explicit depth runs under the aggregate-first planner, which implements the coverage policies; unset
+    # keeps the single-source runner (plan mode survey), so earlier drafts and their idempotency keys are unchanged.
+    analysis_mode: AnalysisMode | None = None
 
 
 class EstimateView(Contract):
@@ -248,14 +254,16 @@ def launch(body: SingleSourceDraft, request: Request, response: Response, conn: 
     the same key is 409. No source is contacted here."""
     if not idempotency_key:
         raise ApiError(400, "idempotency_key_required", "Idempotency-Key header is required")
+    serialize(conn)  # replay check and insert as one unit (concurrent identical requests replay)
     _gate_draft(conn, who, body, "job.create")
     _source(conn, request, body.source_id)
     run_id = server_run_id(who.user_id, idempotency_key)
     plan = RunPlan(run_id=run_id, purpose=body.reason, actor=who.username, scope_ref=body.scope_id,
                    subject_ids=(body.subject_id,), interval=body.interval, source_ids=(body.source_id,),
-                   modules=launch_modules(conn, request, who.user_id, idempotency_key), analysis_mode="survey",
-                   budgets=body.budgets, test=body.test)
-    row, created = planning.queue_run(conn, body.case_id, plan, who, idempotency_key, kind=KIND)
+                   modules=launch_modules(conn, request, who.user_id, idempotency_key),
+                   analysis_mode=body.analysis_mode or AnalysisMode.survey, budgets=body.budgets, test=body.test)
+    kind = KIND if body.analysis_mode is None else PLANNED
+    row, created = planning.queue_run(conn, body.case_id, plan, who, idempotency_key, kind=kind)
     if not created:
         response.status_code = 200
     return to_investigation(row)

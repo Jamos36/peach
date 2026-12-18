@@ -32,7 +32,7 @@ describe("empty state", () => {
   });
 
   it("enables New Investigation when the server reports a source and the run capability", async () => {
-    stubApi({ "/modules": { body: modulesResponse([core, mod("src-a", { provides: ["source.src-a"] })]) } });
+    stubApi({ "/auth/me": { body: { user_id: "user-a", username: "user-a", roles: ["analyst"] } }, "/modules": { body: modulesResponse([core, mod("src-a", { provides: ["source.src-a"] })]) } });
     renderAt("/");
     await screen.findByRole("navigation", { name: "Primary" });
     const banner = screen.getByRole("banner");

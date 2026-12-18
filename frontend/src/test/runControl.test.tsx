@@ -76,7 +76,7 @@ describe("new investigation modes", () => {
     expect(screen.getByText("State the reason for this review.")).toBeTruthy();
     await user.type(screen.getByLabelText("Reason"), "reason-a");
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(screen.getByRole("heading", { name: "Step 5 of 7: Budgets" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Step 5 of 7: Budgets and depth" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByRole("button", { name: "Next" })).toHaveProperty("disabled", true); // estimate first
     await user.click(screen.getByRole("button", { name: "Estimate" }));

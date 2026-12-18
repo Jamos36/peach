@@ -10,7 +10,7 @@ import hashlib
 import sqlite3
 from typing import Literal
 
-from argus.contracts import Claim, Contract, Finding, UtcDatetime
+from argus.contracts import Claim, Contract, Finding, Interval, UtcDatetime
 from argus.db import now_utc, retention_expiry, ts
 
 from .candidates import Candidate
@@ -26,12 +26,29 @@ class RemovedClaim(Contract):
     at: UtcDatetime
 
 
+ANALYST_SELECTION = "analyst_selection"
+
+
+class AnalystSelection(Contract):
+    """Basis of a finding kept from analyst-selected evidence without a ranked window (21B). It carries no statistic:
+    no rank, magnitude, persistence or corroboration is invented for it. It can never publish."""
+
+    kind: Literal["analyst_selection"] = ANALYST_SELECTION
+    job_id: str
+    subject_ref: str
+    period: Interval
+    source_ids: tuple[str, ...]
+
+
+Basis = Candidate | AnalystSelection
+
+
 class FindingBody(Contract):
     """findings.body_json."""
 
     finding: Finding
-    candidate_id: str
-    basis: Candidate
+    candidate_id: str  # the candidate's id, or ANALYST_SELECTION
+    basis: Basis
     review_state: Literal["complete", "failed", "unavailable", "not_requested"]
     request_hash: str  # idempotency: the creating request body
     removed_claims: tuple[RemovedClaim, ...] = ()  # 08C: carried to later versions
@@ -42,7 +59,7 @@ class StoredFinding(Contract):
     case_id: str
     job_id: str
     candidate_id: str
-    basis: Candidate
+    basis: Basis
     review_state: str
     created_by: str
     created_at: UtcDatetime

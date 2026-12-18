@@ -4,9 +4,9 @@ module enablement and diagnostics.
 Responses carry secret reference *names* and whether the mounted file exists; never file content. Connection
 test outcomes carry an error code and a fixed safe message; never adapter reasons, response bodies or stacks.
 
-Source status (04D): `GET /sources/status` lists every configured source for analysts (no options, endpoints or
-secret references) with its contact state, last success, last failure code and the analyses and investigations
-that depend on it; a disconnected or unavailable source stays listed. Connection tests and pipeline runs update it.
+Source status (04D): `GET /sources/status` lists every configured source for analysts and admins (no options,
+endpoints or secret references) with its contact state, last success, last failure code and the analyses and
+investigations (analysts only) that depend on it; a disconnected or unavailable source stays listed. Connection tests and pipeline runs update it.
 
 Source adapters opt in to connection tests by exposing `from_source_config(cfg: SourceConfig, settings: Settings)
 -> SourceAdapter` in their package (`argus.adapters.<kind>`); without it a test reports `unavailable`.
@@ -47,7 +47,8 @@ from .routes import _app_version
 router = APIRouter(prefix="/api/v1", responses={"default": {"model": ErrorEnvelope}})
 
 SourcesAdmin = Annotated[Principal, Depends(require("admin.sources"))]
-SourcesReader = Annotated[Principal, Depends(require("investigations.read"))]
+# Source status: analysts and admins (21B); the affected-investigations list needs investigations.read too.
+SourcesReader = Annotated[Principal, Depends(require("sources.read"))]
 SettingsAdmin = Annotated[Principal, Depends(require("admin.settings"))]
 
 _NAME = r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$"  # same rule as Settings.read_secret
@@ -270,7 +271,8 @@ def _affected_analyses(registry, kind: str) -> tuple[str, ...]:
 
 
 def source_statuses(conn: sqlite3.Connection, registry, user_id: str,
-                    source_ids: tuple[str, ...] | None = None) -> list[SourceStatus]:
+                    source_ids: tuple[str, ...] | None = None, with_investigations: bool = True
+                    ) -> list[SourceStatus]:
     """Status of configured sources (all, or `source_ids`), with investigations limited to the user's cases."""
     contacts, out = load_contacts(conn), []
     marks = ", ".join("?" * len(_AFFECTED_STATES))
@@ -285,7 +287,7 @@ def source_statuses(conn: sqlite3.Connection, registry, user_id: str,
             f"SELECT j.id, j.case_id, j.state FROM jobs j JOIN case_members m ON m.case_id = j.case_id "
             f"AND m.user_id = ? WHERE j.state IN ({marks}) AND EXISTS (SELECT 1 FROM "
             f"json_each(j.plan_json, '$.source_ids') WHERE value = ?) ORDER BY j.updated_at DESC LIMIT ?",
-            (user_id, *_AFFECTED_STATES, cfg.id, _AFFECTED_CAP)).fetchall()
+            (user_id, *_AFFECTED_STATES, cfg.id, _AFFECTED_CAP)).fetchall() if with_investigations else ()
         out.append(SourceStatus(
             id=cfg.id, kind=cfg.kind, name=cfg.name, state=state, module_status=module_status,
             last_success_at=contact.last_success_at, last_failure_at=contact.last_failure_at,
@@ -298,8 +300,10 @@ def source_statuses(conn: sqlite3.Connection, registry, user_id: str,
 @router.get("/sources/status")
 def sources_status(request: Request, conn: Conn, who: SourcesReader) -> list[SourceStatus]:
     """Every configured source with its contact state, last successful contact, last failure code and what
-    depends on it. Ids, kinds and names only: no options, endpoints or secret references."""
-    return source_statuses(conn, request.app.state.registry, who.user_id)
+    depends on it. Ids, kinds and names only: no options, endpoints or secret references. Callers without
+    investigations.read (admins) get no investigations: case data stays with case members."""
+    return source_statuses(conn, request.app.state.registry, who.user_id,
+                           with_investigations="investigations.read" in who.permissions)
 
 
 # Secret references -----------------------------------------------------------------------------------------
@@ -483,8 +487,10 @@ def diagnostics(request: Request, conn: Conn, _: SettingsAdmin) -> Diagnostics:
     """Deployment self-check. Paths and counts only: no payloads, secrets or source endpoints."""
     settings: Settings = request.app.state.settings
     mounts = []
-    for name in _MOUNTS:
+    for name in _MOUNTS + ("import_dir", "frameworks_import_dir"):
         path = getattr(settings, name)
+        if path is None:  # optional mount not configured
+            continue
         mounts.append(MountCheck(name=name, path=str(path), exists=path.is_dir(),
                                  readable=os.access(path, os.R_OK), writable=os.access(path, os.W_OK)))
     ca = "not_configured" if settings.ca_bundle is None else "present" if settings.ca_bundle.is_file() else "missing"

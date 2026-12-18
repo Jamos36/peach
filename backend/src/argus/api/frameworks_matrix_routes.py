@@ -3,6 +3,7 @@
     GET /frameworks                                           imported snapshots per framework (active and versions)
     GET /frameworks/{framework}/matrix[?version=]             tactic columns, technique cells, six dimensions each
     GET /frameworks/{framework}/matrix/{external_id}[?version=]  one cell: sources, rules, validation, findings
+    POST /frameworks/import  {framework, path, sha256, version}  admin import of a supplied snapshot (21B)
 
 Dimensions are computed per request (argus.frameworks.matrix) and never merged: knowledge from the snapshot,
 data availability from the site's approved data-source mapping joined with live source status (04D) and module
@@ -17,6 +18,7 @@ Site configuration (P-007, no defaults): `<config_dir>/framework_coverage.json`,
 """
 
 import sqlite3
+from pathlib import Path as FsPath
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request
@@ -25,7 +27,8 @@ from pydantic import Field
 from argus.auth import Conn, Principal, require
 from argus.cases import is_member
 from argus.contracts import Contract, ErrorEnvelope
-from argus.frameworks import SnapshotRef
+from argus.db import audit
+from argus.frameworks import ImportRejected, ImportResult, SnapshotRef
 from argus.frameworks import matrix as mx
 from argus.jobs.runners import _load_site_config
 from argus.settings import Settings
@@ -131,3 +134,44 @@ def framework_cell(framework: FrameworkName, request: Request, conn: Conn, who: 
         raise ApiError(404, "not_found", "not found")
     inp, _ = _inputs(request, conn, who, snap)
     return mx.detail(entry, inp)
+
+
+# Import (21B) ---------------------------------------------------------------------------------------------------
+
+class ImportRequest(Contract):
+    framework: FrameworkName
+    # Relative to Settings.frameworks_import_dir (the read-only supply mount), e.g. "attack/enterprise-attack.json".
+    path: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z0-9_.-][A-Za-z0-9_./-]*$")
+    sha256: str = Field(min_length=64, max_length=71)  # from the supply manifest (artifacts.toml), checked first
+    version: str = Field(pattern=r"^\d+(\.\d+){0,3}$")  # declared bundle version; must match the file
+
+
+def _supplied_file(settings: Settings, relative: str) -> FsPath:
+    root = settings.frameworks_import_dir
+    if root is None:
+        raise ApiError(409, "frameworks_import_dir_unset", "no frameworks supply directory is configured")
+    base = root.resolve()
+    target = (base / relative).resolve()
+    if not target.is_relative_to(base):
+        raise ApiError(422, "path_outside_import_dir", "the path must stay inside the frameworks supply directory")
+    if not target.is_file():
+        raise ApiError(422, "file_missing", "no such file in the frameworks supply directory")
+    return target
+
+
+@router.post("/frameworks/import", status_code=201)
+def import_framework(body: ImportRequest, request: Request, conn: Conn,
+                     who: Annotated[Principal, Depends(require("admin.settings"))]) -> ImportResult:
+    """Import a supplied snapshot: the checksum is verified before parsing, the catalog is validated whole and
+    activated atomically; any failure leaves the active catalog unchanged. Never contacts the network."""
+    _gate(request)
+    path = _supplied_file(request.app.state.settings, body.path)
+    ref = f"{body.framework}:{body.version}"
+    try:
+        result = _catalog(request).import_snapshot(body.framework, path, sha256=body.sha256, version=body.version)
+    except ImportRejected as e:
+        audit(conn, who.user_id, "frameworks.import", "framework", ref, "rejected")
+        conn.commit()
+        raise ApiError(422, "import_rejected", str(e)) from None
+    audit(conn, who.user_id, "frameworks.import", "framework", ref, "imported")
+    return result

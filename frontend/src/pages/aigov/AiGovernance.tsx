@@ -260,9 +260,17 @@ function ReviewPanels(props: PanelProps) {
   return (
     <>
       <div className="tabs" role="tablist" aria-label="AI governance panels">
-        {TABS.map(({ id, label }) => (
+        {TABS.map(({ id, label }, i) => (
           <button key={id} type="button" role="tab" id={`aig-tab-${id}`} aria-selected={tab === id} aria-controls={`aig-panel-${id}`}
-                  className="tab" onClick={() => setTab(id)}>{label}</button>
+                  tabIndex={tab === id ? 0 : -1} className="tab" onClick={() => setTab(id)}
+                  onKeyDown={(e) => { // 21B: arrow keys move between panels, as on the run page
+                    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+                    if (!step) return;
+                    e.preventDefault();
+                    const next = TABS[(i + step + TABS.length) % TABS.length]!.id;
+                    setTab(next);
+                    document.getElementById(`aig-tab-${next}`)?.focus();
+                  }}>{label}</button>
         ))}
       </div>
       <div role="tabpanel" id={`aig-panel-${tab}`} aria-labelledby={`aig-tab-${tab}`}>

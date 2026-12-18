@@ -33,7 +33,7 @@ Reader = Annotated[Principal, Depends(require("investigations.read"))]
 ENDED = frozenset({JobState.complete, JobState.partial, JobState.cancelled, JobState.failed})
 DERIVED = ("checkpoints", "analytics_deviations", "analytics_changes", "analytics_context",
            "analytics_peer_sets", "analytics_peer_comparisons", "discovery_reviews", "discovery_coverage",
-           "correlation_summaries")
+           "correlation_summaries", "window_subject_days", "window_action_days", "window_process_days")
 
 
 class TimelineDay(Contract):

@@ -39,6 +39,7 @@ from argus.contracts import (
     SourceRequest,
 )
 from argus.db import audit, now_utc, ts
+from argus.discovery import Candidate
 from argus.discovery import findings as store
 from argus.frameworks import FrameworkCatalog, SnapshotRef
 from argus.frameworks import mapping as fm
@@ -114,7 +115,8 @@ def _finding(conn: sqlite3.Connection, request: Request, who: Principal, fid: st
 # Evidence facts --------------------------------------------------------------------------------------------
 
 def _stored_facts(conn: sqlite3.Connection, request: Request, f: store.StoredFinding) -> tuple[list, list[str]]:
-    facts, missing = fm.candidate_facts(f.basis), []
+    # a finding kept from analyst selection (21B) has no statistical basis to contribute facts
+    facts, missing = (fm.candidate_facts(f.basis) if isinstance(f.basis, Candidate) else []), []
     now = ts(now_utc())
     row = conn.execute("SELECT record_json FROM aigov_reviews WHERE job_id = ? AND (expires_at IS NULL OR "
                        "expires_at > ?)", (f.job_id, now)).fetchone()

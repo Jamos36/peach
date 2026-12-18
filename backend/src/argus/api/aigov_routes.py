@@ -442,7 +442,7 @@ def record_explanation(job_id: str, body: NewExplanation, request: Request, conn
                  "reference, note, author, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                  (eid, row["case_id"], job_id, body.subject_id, body.model_key, match.summary.model.model_dump_json(),
                   body.kind, body.reference.strip(), (body.note or "").strip() or None, who.user_id, ts(now_utc()),
-                  retention_expiry(conn, "findings")))
+                  retention_expiry(conn, "aigov_explanations")))  # own policy type (21B); unset = kept
     audit(conn, who.user_id, "aigov.explain", "job", job_id, "granted")
     return next(e for e in _explanations(conn, row["case_id"]) if e.explanation_id == eid)
 

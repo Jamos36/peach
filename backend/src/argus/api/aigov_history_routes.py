@@ -154,7 +154,7 @@ def request_exception(job_id: str, body: NewException, request: Request, conn: C
                  (eid, row["case_id"], job_id, body.subject_id, body.model_key, match.summary.model.model_dump_json(),
                   body.reference.strip(), body.reason.strip(), ts(body.effective_from),
                   ts(body.effective_to) if body.effective_to else None, who.user_id, ts(now_utc()),
-                  retention_expiry(conn, "findings")))
+                  retention_expiry(conn, "aigov_exceptions")))  # own policy type (21B); unset = kept
     audit(conn, who.user_id, "aigov.exception.request", "job", job_id, "requested")
     plan = RunPlan.model_validate_json(row["plan_json"])
     return _exc(_one(conn, eid), now_utc(), plan.interval)

@@ -2,6 +2,7 @@
 // Each group expands to its alerts; each alert expands to its evidence (re-read live), notes and review controls.
 // Bulk actions apply to the selected alerts one by one and report every refusal.
 
+import { useCan } from "../auth";
 import { useCallback, useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { Link, useLocation } from "react-router";
 import {
@@ -281,7 +282,12 @@ function useAction() {
   return [state, run] as const;
 }
 
-function Review({ alert: a, onChanged }: { alert: Alert; onChanged: () => void }) {
+/** Assignee and status: alert reviewers only (21B). Other roles see nothing here; the server enforces regardless. */
+function Review(props: { alert: Alert; onChanged: () => void }) {
+  return useCan("alerts.review") ? <ReviewControls {...props} /> : null;
+}
+
+function ReviewControls({ alert: a, onChanged }: { alert: Alert; onChanged: () => void }) {
   const [reviewers] = useLoad(useCallback((s: AbortSignal) => alertsApi.reviewers(a.case_id, s), [a.case_id]));
   const [state, run] = useAction();
   const ids = useId();
@@ -329,7 +335,11 @@ function NoteForm({ alertId, onChanged }: { alertId: string; onChanged: () => vo
 function BulkBar({ alerts, selected, onDone, onClear }: {
   alerts: Alert[]; selected: Set<string>; onDone: () => void; onClear: () => void;
 }) {
-  const [action, setAction] = useState<BulkAction["action"]>("status");
+  const canReview = useCan("alerts.review");
+  const canNote = useCan("alerts.create") || canReview;
+  const actions = ([["status", "Change status"], ["assign", "Assign"], ["note", "Add note"]] as const)
+    .filter(([a]) => (a === "note" ? canNote : canReview));
+  const [action, setAction] = useState<BulkAction["action"]>(canReview ? "status" : "note");
   const [value, setValue] = useState("");
   const [result, setResult] = useState<BulkResult | null>(null);
   const [state, run] = useAction();
@@ -348,7 +358,9 @@ function BulkBar({ alerts, selected, onDone, onClear }: {
     return () => ctrl.abort();
   }, [action, caseIds]);
 
-  if (selected.size === 0) return <p className="hint">Select alerts to assign, change status or add a note to several at once.</p>;
+  if (actions.length === 0) return null;
+  if (selected.size === 0)
+    return <p className="hint">{canReview ? "Select alerts to assign, change status or add a note to several at once." : "Select alerts to add a note to several at once."}</p>;
   const body = (): BulkAction =>
     action === "assign" ? { action, assignee: value || null } : action === "status" ? { action, status: value as AlertStatus } : { action, text: value.trim() };
   const ready = action === "assign" || (action === "status" ? value !== "" : value.trim() !== "");
@@ -362,9 +374,7 @@ function BulkBar({ alerts, selected, onDone, onClear }: {
       <strong>{selected.size} selected</strong>
       <label htmlFor={`${ids}-action`}>Action</label>
       <select id={`${ids}-action`} value={action} onChange={(e) => { setAction(e.target.value as BulkAction["action"]); setValue(""); }}>
-        <option value="status">Change status</option>
-        <option value="assign">Assign</option>
-        <option value="note">Add note</option>
+        {actions.map(([a, label]) => <option key={a} value={a}>{label}</option>)}
       </select>
       {action === "status" && (
         <select aria-label="New status" value={value} onChange={(e) => setValue(e.target.value)}>

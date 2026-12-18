@@ -9,6 +9,7 @@ import { DataTable, type Column } from "../components/DataTable";
 import { Result, useLoad } from "../components/Load";
 import { Chip, EmptyState, Page, SetupActions } from "../components/ui";
 import { FindingChallenge, VerificationChip } from "./FindingChallenge";
+import { FindingMappings } from "./findings/Mappings";
 import { formatUtc } from "./investigationForm";
 import { RaiseAlert } from "./RaiseAlert";
 import { FindingReview } from "./review/FindingReview";
@@ -129,6 +130,7 @@ function Detail({ versions, onChanged }: { versions: FindingView[]; onChanged: (
                     refs={[]} label={`finding version ${f.version}`} />
       </section>
       {shown === latest.finding.version && <FindingChallenge view={latest} onChanged={onChanged} />}
+      {shown === latest.finding.version && <FindingMappings view={latest} onChanged={onChanged} />}
       <h2 className="section-title">Versions</h2>
       <table className="data-table compact">
         <thead><tr><th scope="col" className="num">Version</th><th scope="col">Disposition</th><th scope="col">Reason</th><th scope="col">Decided (UTC)</th><th scope="col">Claims</th></tr></thead>

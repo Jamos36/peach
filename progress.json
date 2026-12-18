@@ -382,5 +382,33 @@
   "status": "site_pending",
   "note": "verify_supply.py (hash+size per artifact, missing/mismatch/unrecorded), backup.py (online SQLite backup + findings + config, manifest, never secrets/cursor key/setup token), restore.py (verify first, refuse while running or newer schema without confirmation, keep replaced state aside), schema_check.py; inventory refresh (musl-only npm marked off-target), lock/requirements drift checks. Host-level rehearsal: offline pip/npm install, previous version a54183f seeded via API, backup, upgrade 28->30 with finding preserved, incompatible detection, restore and rollback with finding present. Lead added SchemaTooNew startup guard. Site: docker build --network none, save/load, compose upgrade, uid ownership, Windows.",
   "evidence": "backend/tests/test_ops_backup.py, test_ops_supply.py, test_db_state.py (schema guard); docs/ops/upgrade_rollback.md"
+ },
+ "22A": {
+  "owner": "Tachyon",
+  "status": "site_pending",
+  "note": "Assessed: measurement tooling and capacity template exist (19A, 18A); the measured pilot, 20-analyst sessions and projections require site runs. See docs/expansion_assessment.md.",
+  "evidence": "docs/expansion_assessment.md; docs/perf/measurement.md"
+ },
+ "22B": {
+  "owner": "Keel",
+  "status": "blocked",
+  "note": "Assessed, not implemented: no measurement justifies PostgreSQL state, distributed leases or external workers. Seams exist (argus.db repository, leased worker, atomic idempotent windows). Revisit when the 22A report shows queue delay or SQLite contention above a site target. Single-container edition preserved."
+ },
+ "22C": {
+  "owner": "Argus-Lead",
+  "status": "blocked",
+  "note": "Assessed: cohort expansion toward 100,000 subjects deferred until 21A site acceptance and a measured 22A report; scheduled discovery, encoder training and alternative orchestrators not built and each needs owner decision plus evidence. No synthetic load or default organization-wide sweep."
+ },
+ "21B": {
+  "owner": "Argus-Lead",
+  "status": "review",
+  "note": "Operator guide, recovery runbook, support matrix (Forge); analyst/reviewer guide (Lumen); residual risks and 22A-C assessment (lead). Module-disable tests for every optional module. Closed UI gaps: scope approval page, rule/workflow approver actions, framework mappings on findings, coverage label/exploration/reconciliation tab, model budgets, multi-subject estimate + analysis depth, role-aware navigation/controls, placeholder nav removed, analyst-selection findings, AI tab keyboard. Code gaps (module gating, rule layers tied to modules, frameworks import, account management, logging, retention, admin source status) by Keel. Gated by 21A and site acceptance.",
+  "evidence": "docs/ops/operator_guide.md, recovery_runbook.md, support_matrix.md; docs/review_guide.md; docs/residual_risks.md; docs/expansion_assessment.md; backend/tests/test_ops_disable_modules.py; frontend 253 tests"
+ },
+ "21A": {
+  "owner": "Sentinel",
+  "status": "review",
+  "note": "Integrated local acceptance suite through the real app and worker (disconnected providers, expired references, source failure, low disk, restart, concurrent access) and traceability matrix with connector status (only PostgreSQL/MySQL verified locally against throwaway servers). Defects 21A-D1 (resume analytics, Gauss: durable per-window features, D-022), D2/D3 (idempotency races, Delphi) fixed. Overall: locally accepted; site acceptance pending (internal checklist checks 1-10).",
+  "evidence": "backend/tests/acceptance/; docs/validation/release_acceptance.md; deploy/tools/acceptance_matrix.py"
  }
 }

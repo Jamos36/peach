@@ -56,9 +56,12 @@ from argus.reports.formats import Format
 from argus.reports.render import CSP
 
 from . import discovery_routes, runs
+from .deps import require_module
 from .errors import ApiError
 
-router = APIRouter(prefix="/api/v1", responses={"default": {"model": ErrorEnvelope}})
+# 21B: every route answers 424 module_unavailable while the reports module is not available; stored rows are kept.
+router = APIRouter(prefix="/api/v1", responses={"default": {"model": ErrorEnvelope}},
+                   dependencies=[Depends(require_module("reports"))])
 
 Reader = Annotated[Principal, Depends(require("cases.read"))]
 Writer = Annotated[Principal, Depends(require("cases.write"))]

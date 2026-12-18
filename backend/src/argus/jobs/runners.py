@@ -4,7 +4,9 @@ Both pipeline runners (single source 04A/05A and planned 04B/05B) are wrapped wi
 analysis runs after the windows, inside the job, only when the frozen plan lists the "analytics" module. Then the
 07C background discovery review pass runs when the plan lists "discovery" and review is configured, then the 15B
 rule shadow evaluation (argus.rules.shadow) when any revision is approved for shadow, then the 15C rollout
-evaluation (argus.alerts.rollout) when any rule revision has a current activation.
+evaluation (argus.alerts.rollout) when any rule revision has a current activation. The rule layers are wired only
+while their modules are available in the registry (21B-M3): shadow needs `rules`, rollout `rules` and `alerts`.
+Module enablement changes only at restart, so the startup check suffices.
 
 Discovery (08A) reads `<config_dir>/discovery.json` with the same envelope (`config` a DiscoveryConfig), loaded once
 at startup into app.state.discovery_config.
@@ -32,6 +34,7 @@ from argus.pipeline import Binder
 from argus.pipeline import make_runner as single_source_runner
 from argus.pipeline.planner import KIND as PLANNED
 from argus.pipeline.planner import make_runner as planned_runner
+from argus.registry import ModuleRegistry
 from argus.settings import Settings
 from argus.worker import RUNNERS, Runner
 
@@ -101,13 +104,47 @@ def change_inputs(directory: Callable[[], Directory | None] | None = None,
     return inputs
 
 
+RULES_CAPABILITY = "rules.versioned"
+ALERTS_CAPABILITY = "alerts.manual"
+
+
+def with_rule_layers(runner: Runner, db: Database, settings: Settings, capabilities: frozenset[str],
+                     publisher: Callable[[], object] | None = None) -> Runner:
+    """Wrap `runner` with 15B shadow evaluation (when `rules` is available) and 15C rollout (when `rules` and
+    `alerts` are available). A disabled module leaves its rule data untouched and creates no rule alert."""
+    if RULES_CAPABILITY not in capabilities:
+        return runner
+    try:
+        from argus.rules.shadow import with_shadow  # optional module
+    except ImportError:
+        return runner
+    # 15B shadow evaluation of approved-for-shadow rule revisions on the job's stored outputs: counts and a
+    # bounded sample only; never an alert, a publisher call or a notification.
+    shadowed = with_shadow(runner, db, discovery_config=lambda: load_discovery_config(settings))
+    if ALERTS_CAPABILITY not in capabilities:
+        return shadowed
+    try:
+        from argus.alerts import LocalOnlyPublisher
+        from argus.alerts.rollout import with_rollout  # optional modules
+    except ImportError:
+        return shadowed
+    # 15C: activated revisions create production alerts only when every gate passes (production authorized,
+    # non-test run, active and within ceilings); otherwise their matches are counted as suppressed.
+    return with_rollout(shadowed, db, settings=lambda: settings,
+                        publisher=publisher or (lambda: LocalOnlyPublisher()),
+                        discovery_config=lambda: load_discovery_config(settings))
+
+
 def build_runners(settings: Settings, db: Database, binder: Binder,
                   directory: Callable[[], Directory | None] | None = None,
                   grants: Callable[[], Sequence | None] | None = None,
-                  publisher: Callable[[], object] | None = None) -> dict[str, Runner]:
+                  publisher: Callable[[], object] | None = None,
+                  registry: ModuleRegistry | None = None) -> dict[str, Runner]:
     """Runners by job kind: the registered ones plus both pipeline kinds wrapped with analytics. `directory` and
     `grants` supply 06B context per job (no grant source is wired yet: None). `publisher` returns the deployment's
-    alert publisher for rule alerts (default: argus.alerts.LocalOnlyPublisher)."""
+    alert publisher for rule alerts (default: argus.alerts.LocalOnlyPublisher). `registry` (default: resolved from
+    `settings`) decides whether the rule layers are wired."""
+    capabilities = (registry or ModuleRegistry.resolve(settings=settings)).capabilities
 
     def config() -> AnalyticsConfig | None:
         return load_analytics_config(settings)
@@ -115,7 +152,8 @@ def build_runners(settings: Settings, db: Database, binder: Binder,
     inputs = change_inputs(directory, grants)
 
     def wrap(runner: Runner) -> Runner:
-        return with_rule_rollout(with_rule_shadow(with_discovery(with_analysis(runner, config, db, inputs=inputs))))
+        return with_rule_layers(with_discovery(with_analysis(runner, config, db, inputs=inputs)), db, settings,
+                                capabilities, publisher)
 
     def with_discovery(analysed: Runner) -> Runner:
         try:
@@ -126,27 +164,6 @@ def build_runners(settings: Settings, db: Database, binder: Binder,
         # configuration enables review; model unavailability leaves the pipeline outcome unchanged.
         return with_review(analysed, db, settings, config=lambda: load_discovery_config(settings),
                            directory=directory)
-
-    def with_rule_shadow(reviewed: Runner) -> Runner:
-        try:
-            from argus.rules.shadow import with_shadow  # optional module
-        except ImportError:
-            return reviewed
-        # 15B shadow evaluation of approved-for-shadow rule revisions on the job's stored outputs: counts and a
-        # bounded sample only; never an alert, a publisher call or a notification.
-        return with_shadow(reviewed, db, discovery_config=lambda: load_discovery_config(settings))
-
-    def with_rule_rollout(shadowed: Runner) -> Runner:
-        try:
-            from argus.alerts import LocalOnlyPublisher
-            from argus.alerts.rollout import with_rollout  # optional modules
-        except ImportError:
-            return shadowed
-        # 15C: activated revisions create production alerts only when every gate passes (production authorized,
-        # non-test run, active and within ceilings); otherwise their matches are counted as suppressed.
-        return with_rollout(shadowed, db, settings=lambda: settings,
-                            publisher=publisher or (lambda: LocalOnlyPublisher()),
-                            discovery_config=lambda: load_discovery_config(settings))
 
     return {**RUNNERS,
             SINGLE_SOURCE: wrap(single_source_runner(settings, binder)),

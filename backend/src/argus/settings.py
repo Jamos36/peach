@@ -17,7 +17,11 @@ class Settings(BaseSettings):
     secrets_dir: Path = Path("/var/argus/secrets")
     findings_dir: Path = Path("/var/argus/findings")
     scratch_dir: Path = Path("/var/argus/scratch")
-    frameworks_dir: Path = Path("/var/argus/frameworks")  # supplied ATT&CK/ATLAS snapshots
+    # Imported ATT&CK/ATLAS catalogs and local mappings (written by the import; compose puts it under state/).
+    frameworks_dir: Path = Path("/var/argus/frameworks")
+    # Read-only directory of supplied snapshot files that POST /frameworks/import may read (paths relative to it,
+    # symlinks followed and kept inside). None: the import API is refused (frameworks_import_dir_unset).
+    frameworks_import_dir: Path | None = None
     state_dir: Path = Path("/var/argus/state")  # SQLite durable state (argus.sqlite3) and cursor.key
     # Root that file_export source paths must resolve inside (symlinks followed). None: file exports are refused.
     import_dir: Path | None = None
@@ -92,7 +96,7 @@ class Settings(BaseSettings):
     # (global_ceiling_unset). Reaching it pauses every rule publisher until an approver resumes them.
     alerts_rule_daily_ceiling: PositiveInt | None = None
 
-    @field_validator("import_dir", "frontend_dist", "ca_bundle", mode="before")
+    @field_validator("import_dir", "frameworks_import_dir", "frontend_dist", "ca_bundle", mode="before")
     @classmethod
     def _blank_path_is_unset(cls, v: object) -> object:
         """An empty ARGUS_* value means unset, never Path("") (the current directory)."""

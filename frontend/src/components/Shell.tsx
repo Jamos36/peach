@@ -11,6 +11,7 @@ import { setLinkToken, useLinkMessages } from "../workspace/linked";
 import { useWorkspace } from "../workspace/WorkspaceContext";
 import { AssistantPanel } from "../assistant/AssistantPanel";
 import { AssistantContextProvider } from "../assistant/context";
+import { permissionsOf } from "../auth";
 
 function readCollapsed(): boolean {
   return readPref("argus.nav.collapsed") === "1";
@@ -66,6 +67,7 @@ export function Shell({ children, user, onLogout }: { children: ReactNode; user:
   const assistantOn = isAvailable(data, "assistant");
   const [assistantOpen, setAssistantOpen] = useState(false);
   const { pathname } = useLocation();
+  const perms = permissionsOf(user);
   const first = useRef(true);
 
   useEffect(() => {
@@ -96,7 +98,8 @@ export function Shell({ children, user, onLogout }: { children: ReactNode; user:
         </div>
         <nav id="primary-nav" aria-label="Primary">
           {NAV_GROUPS.map((group) => {
-            const items = ROUTES.filter((r) => r.nav === group.id && r.module && isAvailable(data, r.module));
+            const items = ROUTES.filter((r) => r.nav === group.id && r.module && isAvailable(data, r.module)
+              && (!r.permissions || r.permissions.some((p) => perms.has(p))));
             if (items.length === 0) return null;
             return (
               <div key={group.id} className="nav-group">

@@ -382,8 +382,10 @@ class Worker:
         return self._thread
 
     def stop(self, timeout: float | None = None) -> None:
-        """Ask the loop to stop: the running job pauses at its next window boundary and the lease is released.
-        If the runner does not yield in time the process may exit; the next start recovers the job."""
+        """Ask the loop to stop: the running job pauses at its next stop check (between source calls and pages,
+        not only between windows) and the lease is released. Committed windows are kept; the in-flight window is
+        abandoned uncommitted and read again on resume. If the runner does not yield in time the process may
+        exit; the next start recovers the job."""
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout)

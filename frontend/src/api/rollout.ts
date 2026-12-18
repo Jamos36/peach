@@ -68,6 +68,20 @@ export interface RolloutOverview {
   warnings: OperationalWarning[];
 }
 
+export interface RolloutApprovalRequest {
+  revision_hash: string;
+  replay_id: string;
+  scope: RolloutScope;
+  evaluation_ref?: string;
+}
+
+export interface RuleRolloutDetail {
+  rule_id: string;
+  activations: Activation[]; // history, oldest first
+  days: { day: string; revision: number; outcome: string; count: number }[];
+  warnings: OperationalWarning[];
+}
+
 export const rollout = {
   overview: (signal?: AbortSignal) => request<RolloutOverview>("GET", "/rollout", { signal }),
   pause: (ruleId: string, reason: string) =>
@@ -76,4 +90,14 @@ export const rollout = {
   pauseAll: (reason: string) => request<GlobalControl>("POST", "/rollout/pause", { body: { reason } }),
   resumeAll: () => request<GlobalControl>("POST", "/rollout/resume"),
   acknowledge: (warningId: number) => request<void>("POST", `/rollout/warnings/${warningId}/acknowledge`),
+  approveRollout: (ruleId: string, revision: number, body: RolloutApprovalRequest) =>
+    request<unknown>("POST", `/rules/${enc(ruleId)}/revisions/${revision}/rollout-approval`, { body }),
+  detail: (ruleId: string, signal?: AbortSignal) => request<RuleRolloutDetail>("GET", `/rollout/rules/${enc(ruleId)}`, { signal }),
+  activate: (ruleId: string, revision: number, dailyCeiling?: number) =>
+    request<Activation>("POST", `/rollout/rules/${enc(ruleId)}/activate`,
+                        { body: { revision, ...(dailyCeiling ? { daily_ceiling: dailyCeiling } : {}) } }),
+  deactivate: (ruleId: string, reason?: string) =>
+    request<Activation>("POST", `/rollout/rules/${enc(ruleId)}/deactivate`, { body: reason ? { reason } : {} }),
+  rollback: (ruleId: string, revision: number) =>
+    request<Activation>("POST", `/rollout/rules/${enc(ruleId)}/rollback`, { body: { revision } }),
 };

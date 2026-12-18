@@ -236,4 +236,10 @@ export const rules = {
     request<WorkflowRevision>("POST", `/rules/workflows/${enc(id)}/revisions`, { body: { definition } }),
   proposeWorkflow: (id: string, n: number) =>
     request<WorkflowRevision>("POST", `/rules/workflows/${enc(id)}/revisions/${n}/propose`),
+
+  // Approver actions (15B/15C). The server binds each approval to the reviewed hash and refuses the author.
+  approveShadow: (id: string, n: number, revisionHash: string) =>
+    request<Revision>("POST", `${rev(id, n)}/approve`, { body: { level: "shadow", revision_hash: revisionHash } }),
+  approveWorkflow: (id: string, n: number, revisionHash: string) =>
+    request<WorkflowRevision>("POST", `/rules/workflows/${enc(id)}/revisions/${n}/approve`, { body: { revision_hash: revisionHash } }),
 };

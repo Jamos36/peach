@@ -74,7 +74,7 @@ from argus.worker import (
     register_runner,
 )
 
-from .features import ACTION_DAYS, SUBJECT_DAYS, subject_coverage, write_window
+from .features import ACTION_DAYS, SUBJECT_DAYS, commit_window, write_window
 from .runner import (
     BEFORE_RETENTION,
     Binder,
@@ -458,8 +458,9 @@ class _Source:
                                   CoverageState.examined.value, None, AGGREGATE, pw.reason, label)
                                  for s in b.subject_refs], schema=SUBJECT_DAYS, orient="row")
             write_window(self.ctx, w, days, pl.DataFrame(schema=ACTION_DAYS))
-            self.ctx.commit_window(w, {"events": sum(counts.values()), "subjects": len(b.subject_refs),
-                                       "subjects_incomplete": 0, **flags}, cursor, subject_coverage(days))
+            commit_window(self.ctx, w, {"events": sum(counts.values()), "subjects": len(b.subject_refs),
+                                        "subjects_incomplete": 0, **flags}, days, pl.DataFrame(schema=ACTION_DAYS),
+                          cursor=cursor)
             return
         self.stats["detailed"] += 1
         self.stats["fallback"] += pw.reason in FALLBACK_REASONS
@@ -479,7 +480,8 @@ class _Source:
             self.ctx.record_window_gap(w, "failed", scan.error_code)
             return
         self.incomplete += scan.gaps
-        self.ctx.commit_window(w, {**scan.meta, **flags}, cursor, subject_coverage(scan.subject_days))
+        commit_window(self.ctx, w, {**scan.meta, **flags}, scan.subject_days, scan.action_days, scan.process_days,
+                      cursor=cursor)
 
     def _before_page(self) -> None:
         # a page without next_cursor was the last one: the closing fetch makes no source call

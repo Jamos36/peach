@@ -129,6 +129,42 @@ describe("new investigation", () => {
     expect(launches[0]!.key).toMatch(/^[0-9a-f]{32}$/);
     expect(launches[0]!.body).toMatchObject({ subject_id: "subj-a", source_id: "src-1", scope_id: "scope-1", test: true,
                                               interval: { start: "2026-01-01T00:00:00Z", end: "2026-01-04T00:00:00Z" } });
+    expect(launches[0]!.body).not.toHaveProperty("analysis_mode"); // default: the single-source run
+  });
+
+  it("sends model budgets and a chosen analysis depth only when set (21B)", async () => {
+    const sent: Record<string, unknown>[] = [];
+    stubForm({
+      "POST /investigations/estimate": (init) => { sent.push(JSON.parse(String(init?.body))); return { body: ESTIMATE }; },
+      "POST /investigations/launch": (init) => { sent.push(JSON.parse(String(init?.body))); return { status: 201, body: { job_id: "job-1" } }; },
+      "/investigations/job-1": { status: 404, body: { code: "not_found", message: "not found" } },
+    });
+    renderAt("/investigations/new");
+    const user = await fillForm();
+    await user.type(screen.getByLabelText("Max model tokens"), "500");
+    await user.type(screen.getByLabelText("Max model requests"), "7");
+    const depth = screen.getByLabelText("Analysis depth") as HTMLSelectElement;
+    expect(depth.value).toBe("");
+    await user.selectOptions(depth, "deep");
+    await user.click(screen.getByRole("button", { name: "Estimate" }));
+    await user.click(await screen.findByRole("button", { name: "Launch test run" }));
+    expect(sent).toHaveLength(2);
+    for (const body of sent) expect(body).toMatchObject({ budgets: { max_tokens: 500, max_model_requests: 7 }, analysis_mode: "deep" });
+  });
+
+  it("offers to create a case even when cases already exist (21B)", async () => {
+    let created: unknown = null;
+    stubForm({
+      "POST /cases": (init) => { created = JSON.parse(String(init?.body)); return { status: 201, body: { case_id: "case-2", title: "case-title-2", owner_id: "user-1", created_at: "2026-01-02T00:00:00Z" } }; },
+      "/cases/case-2/scopes": { body: [] },
+    });
+    renderAt("/investigations/new");
+    const user = userEvent.setup();
+    await within(await screen.findByLabelText("Case")).findByRole("option", { name: "case-title-1" });
+    await user.click(screen.getByText("Create a new case"));
+    await user.type(screen.getByLabelText("New case title"), "case-title-2");
+    await user.click(screen.getByRole("button", { name: "Create case" }));
+    expect(created).toEqual({ title: "case-title-2" });
   });
 
   it("requires a new estimate after the selection changes", async () => {

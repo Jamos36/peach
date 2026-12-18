@@ -11,7 +11,7 @@ from argus.analytics.store import store
 from argus.auth import create_session
 from argus.db import ts
 
-MODULES = frozenset({"file_export", "analytics", "discovery", "inference", "alerts"})
+MODULES = frozenset({"file_export", "analytics", "discovery", "inference", "alerts", "reports"})
 REF2 = {"source_id": "src-1", "raw_locator": "row:2"}
 REF3 = {"source_id": "src-1", "raw_locator": "row:3"}
 

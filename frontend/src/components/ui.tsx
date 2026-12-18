@@ -1,3 +1,4 @@
+import { useCan } from "../auth";
 import { useEffect, type ReactNode } from "react";
 import { Link } from "react-router";
 import type { Check, CheckCode, Connection, ModuleStatus, SecretState } from "../api/client";
@@ -26,6 +27,8 @@ export function StatusBadge({ status }: { status: ModuleStatus | "unknown" }) {
 /** The New Investigation action. Disabled, with the reason and a fix, when the server reports a blocker. */
 export function NewInvestigationAction() {
   const blocker = investigationBlocker(useModules());
+  const canLaunch = useCan("investigations.write");
+  if (!blocker && !canLaunch) return null; // 21B: nothing to offer a role that cannot launch
   if (!blocker)
     return (
       <Link className="button button-primary" to="/investigations/new">

@@ -1,6 +1,6 @@
 // Budget stop (10C): when a run stopped on a budget or a server limit, show what was measured against which limit,
 // which windows remain, and offer a resume scoped to those windows (committed windows are skipped; spent counters
-// carry over). Source budgets can be raised first (05C revision). Nothing resumes on its own.
+// carry over). Source or model budgets can be raised first (05C revision; the model budgets of 07C for a model budget stop). Nothing resumes on its own.
 
 import { useCallback, useState, type FormEvent } from "react";
 import { api, describeError, type BudgetsView, type JobState, type WindowCoverage } from "../../api/client";
@@ -69,18 +69,15 @@ function Banner({ jobId, kind, code, note, committed, total, onChanged }: {
           {remaining.length > 14 && <> and {remaining.length - 14} more</>}
         </p>
       )}
-      {kind === "source_budget" && !open && (
+      {(kind === "source_budget" || kind === "inference_budget") && !open && (
         <div className="form-actions">
           <button type="button" className="button button-primary" disabled={!b?.can_revise} onClick={() => setOpen(true)}>Resume with revised budget…</button>
           {b && !b.can_revise && <span className="chip-note">Budgets cannot be revised in state {b.state}.</span>}
         </div>
       )}
-      {kind === "source_budget" && open && b && (
-        <ReviseAndResume jobId={jobId} view={b} remaining={left} onCancel={() => setOpen(false)}
+      {(kind === "source_budget" || kind === "inference_budget") && open && b && (
+        <ReviseAndResume jobId={jobId} view={b} remaining={left} model={kind === "inference_budget"} onCancel={() => setOpen(false)}
                          onDone={() => { setOpen(false); reloadBudgets(); onChanged(); }} />
-      )}
-      {kind === "inference_budget" && (
-        <p className="hint">The model budget is part of the frozen run plan and cannot be raised for this run. Committed windows and stored results stay available; a new run with a larger model budget can review the rest.</p>
       )}
       {kind === "server_limit" && <ResumeOnly jobId={jobId} remaining={left} onDone={onChanged} />}
     </section>
@@ -104,9 +101,13 @@ function ResumeOnly({ jobId, remaining, onDone }: { jobId: string; remaining: nu
   );
 }
 
-function ReviseAndResume({ jobId, view, remaining, onCancel, onDone }: {
-  jobId: string; view: BudgetsView; remaining: number | null; onCancel: () => void; onDone: () => void;
+const MODEL_KEYS = new Set(["max_tokens", "max_model_requests"]);
+
+/** `model`: a model budget stop offers only the model budgets (07C), which revisions may raise like the others. */
+function ReviseAndResume({ jobId, view, remaining, model = false, onCancel, onDone }: {
+  jobId: string; view: BudgetsView; remaining: number | null; model?: boolean; onCancel: () => void; onDone: () => void;
 }) {
+  const fields = REVISABLE.filter((b) => MODEL_KEYS.has(b.key) === model);
   const [values, setValues] = useState<RevValues>(emptyRevision());
   const [reason, setReason] = useState("");
   const [errors, setErrors] = useState<RevErrors>({});
@@ -148,7 +149,7 @@ function ReviseAndResume({ jobId, view, remaining, onCancel, onDone }: {
       <p className="hint">Raise only the limits that stopped the run. The run then resumes {scope}; committed windows are skipped and spent counters carry over.</p>
       {!revised && (
         <div className="form-grid">
-          {REVISABLE.map(({ key, label, spent }) => (
+          {fields.map(({ key, label, spent }) => (
             <div className="field" key={key}>
               <label htmlFor={`bs-${key}`}>{label}</label>
               <input id={`bs-${key}`} inputMode="numeric" value={values[key]} aria-invalid={!!errors[key] || undefined}

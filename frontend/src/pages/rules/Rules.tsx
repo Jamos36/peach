@@ -2,6 +2,7 @@
 // revision history with hashes and approval states, replay with metrics, and model suggestions that always open as
 // testable drafts, and the 15C limited rollout panel. Nothing here raises or publishes an alert.
 
+import { useCan } from "../../auth";
 import { useCallback, useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { api, describeError, type Investigation } from "../../api/client";
@@ -9,6 +10,7 @@ import {
   rules, type Catalog, type Issue, type Revision, type RevisionMetrics, type WorkflowDefinition, type WorkflowRevision,
 } from "../../api/rules";
 import { CountChart } from "../../components/CountChart";
+import { RuleApproverActions, WorkflowApproval } from "./ApproverActions";
 import { DataTable, type Column } from "../../components/DataTable";
 import { Result, useLoad } from "../../components/Load";
 import { Chip, ErrorText, Page, formatTime } from "../../components/ui";
@@ -56,19 +58,20 @@ function IssueSummary({ issues }: { issues: Issue[] | null }) {
 export function RulesPage() {
   const load = useCallback((s: AbortSignal) => Promise.all([rules.list(s), rules.workflows(s)]), []);
   const [lists, retry] = useLoad(load);
+  const canWrite = useCan("rules.write"); // 21B: authoring is an analyst action; approvers review
   return (
-    <Page title="Rules" actions={
+    <Page title="Rules" actions={canWrite ? (
       <span className="page-actions">
         <Link className="button button-primary" to="/rules/new">New rule</Link>
         <Link className="button" to="/rules/workflows/new">New workflow</Link>
       </span>
-    }>
+    ) : undefined}>
       <p className="muted fw-intro">
         Rules and workflows are versioned definitions. Every edit is a new revision with its own hash and needs a fresh
         review by someone other than its author. Rule alerts come only from activated revisions under limited rollout,
         and only while production publication is authorized.
       </p>
-      <SuggestBox />
+      {canWrite && <SuggestBox />}
       <Result load={lists} retry={retry}>{([r, w]) => <Lists rules={r} workflows={w} />}</Result>
       <RolloutPanel />
     </Page>
@@ -186,6 +189,8 @@ function RuleWorkspace({ catalog, revisions, onSaved }: { catalog: Catalog; revi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const suggested = latest?.origin === "model_proposal";
+  const canWrite = useCan("rules.write"); // 21B: approvers review revisions; analysts edit, propose and replay
+  const [replayIds, setReplayIds] = useState<string[]>([]);
   const edit = (d: DraftRule) => {
     setDraft(d);
     setIssues(null);
@@ -281,17 +286,20 @@ function RuleWorkspace({ catalog, revisions, onSaved }: { catalog: Catalog; revi
         {error !== null && <p className="error-text" role="alert"><ErrorText error={describeError(error)} /></p>}
         <div className="form-actions">
           <button type="button" className="button" disabled={busy} onClick={() => run(async () => { await validate(); })}>Validate</button>
-          <button type="button" className="button button-primary" disabled={busy || unchanged}
-                  title={unchanged ? "No change from the latest revision" : undefined} onClick={save}>
-            {latest ? (suggested ? "Save as my revision" : "Save new revision") : "Save draft"}
-          </button>
-          {latest && latest.state === "draft" && latest.origin === "analyst" && (
+          {canWrite && (
+            <button type="button" className="button button-primary" disabled={busy || unchanged}
+                    title={unchanged ? "No change from the latest revision" : undefined} onClick={save}>
+              {latest ? (suggested ? "Save as my revision" : "Save new revision") : "Save draft"}
+            </button>
+          )}
+          {canWrite && latest && latest.state === "draft" && latest.origin === "analyst" && (
             <button type="button" className="button" disabled={busy} onClick={propose}>Propose revision {latest.revision} for review</button>
           )}
         </div>
       </section>
       {revisions.length > 0 && <History revisions={revisions} />}
-      {latest && <ReplayPanel revisions={revisions} />}
+      {latest && <RuleApproverActions revisions={revisions} replayIds={replayIds} onChanged={onSaved} />}
+      {latest && canWrite && <ReplayPanel revisions={revisions} onReplayed={(id) => setReplayIds((xs) => (xs.includes(id) ? xs : [...xs, id]))} />}
     </div>
   );
 }
@@ -362,7 +370,7 @@ function History({ revisions }: { revisions: Revision[] }) {
 
 const REPLAYABLE = new Set(["complete", "partial"]);
 
-function ReplayPanel({ revisions }: { revisions: Revision[] }) {
+function ReplayPanel({ revisions, onReplayed }: { revisions: Revision[]; onReplayed?: (replayId: string) => void }) {
   const ids = { rev: useId(), days: useId(), runs: useId() };
   const [runs, retryRuns] = useLoad(api.investigations);
   const [revision, setRevision] = useState(revisions.at(-1)!.revision);
@@ -383,6 +391,7 @@ function ReplayPanel({ revisions }: { revisions: Revision[] }) {
     rules.replay(ruleId, revision, chosen, days)
       .then(async (r) => {
         setJobs(r.result.jobs);
+        onReplayed?.(r.replay_id);
         setMetrics(await rules.metrics(ruleId, revision, r.replay_id));
       })
       .catch(setError)
@@ -583,6 +592,7 @@ function WorkflowWorkspace({ catalog, rules: ruleList, revisions, onSaved }: {
           )}
         </div>
       </section>
+      <WorkflowApproval revisions={revisions} onChanged={onSaved} />
       {revisions.length > 0 && (
         <section aria-label="Workflow revision history">
           <h2>Revision history</h2>

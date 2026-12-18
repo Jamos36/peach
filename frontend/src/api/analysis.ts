@@ -239,12 +239,27 @@ export interface Finding {
   novelty: Level | null;
 }
 
+/** 21B: basis of a finding kept from analyst-selected evidence without a ranked window. No statistic is attached. */
+export interface AnalystSelection {
+  kind: "analyst_selection";
+  job_id: string;
+  subject_ref: string;
+  period: Interval;
+  source_ids: string[];
+}
+
+/** 21B: keep a finding from analyst-selected events of a day or period without a ranked window. */
+export interface NewSelectionFinding extends Omit<NewFinding, "candidate_id" | "claims"> {
+  subject_ref: string;
+  period: Interval;
+}
+
 export interface FindingView {
   finding: Finding;
   case_id: string;
   job_id: string;
-  candidate_id: string;
-  basis: Candidate;
+  candidate_id: string; // the candidate id, or "analyst_selection" (21B)
+  basis: Candidate | AnalystSelection;
   review_state: string;
   created_by: string;
   created_at: string;
@@ -255,13 +270,14 @@ export interface FindingView {
   publication_block: string;
 }
 
-export type EvidenceStatus = "found" | "expired" | "unauthorized" | "not_found" | "unavailable";
+export type EvidenceStatus = "found" | "preserved" | "expired" | "unauthorized" | "not_found" | "unavailable";
 
 export interface RefEvidence {
   ref: EventRef;
   claims: number[];
-  status: EvidenceStatus;
+  status: EvidenceStatus; // preserved: the live lookup failed (reason) but a preserved excerpt exists
   reason: string | null;
+  evidence_id?: string | null; // preserved: the excerpt
   link: SourceLink | null;
   event: EventRow | null;
 }
@@ -443,6 +459,8 @@ export const analysis = {
   review: (job: string, cid: string) =>
     request<ReviewView>("POST", `/investigations/${enc(job)}/candidates/${enc(cid)}/review`),
   /** Repeating `key` with the same body returns the same finding. */
+  keepSelectionFinding: (job: string, body: NewSelectionFinding, key: string) =>
+    request<FindingView>("POST", `/investigations/${enc(job)}/findings/selection`, { body, headers: { "Idempotency-Key": key } }),
   keepFinding: (job: string, body: NewFinding, key: string) =>
     request<FindingView>("POST", `/investigations/${enc(job)}/findings`, { body, headers: { "Idempotency-Key": key } }),
   /** One page read live from the source, within the run's frozen scope; `window` is one UTC day. */

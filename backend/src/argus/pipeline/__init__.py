@@ -1,5 +1,6 @@
 """Analysis pipeline (04A): normalized pages -> Polars frames per UTC day window, optional DuckDB spill inside the
-job scratch directory, windows committed with counts only, per-day features kept in scratch.
+job scratch directory, windows committed with counts only; per-day features (counts, categorical keys) committed
+with each window, durable for the job across attempts (21A-D1).
 
 Planned runner (04B, multi-source, aggregate-first): argus.pipeline.planner (KIND "investigation.planned",
 same Binder; SourceBinding.throttle and max_window_rows come from the source configuration).

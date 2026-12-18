@@ -140,7 +140,8 @@ function Timeline({ run, t, devs, changes, cands, initialSubject, initialDay }: 
   const [focus, setFocus] = useState(Math.max(0, at));
   const [mode, setMode] = useState<"chart" | "table">("chart");
   const [drawer, setDrawer] = useState<DrawerTarget | null>(
-    at >= 0 ? { kind: "window", days: [initialDay!], candidate: null, label: `${initialDay} UTC` } : null);
+    at >= 0 ? { kind: "window", days: [initialDay!], candidate: null, label: `${initialDay} UTC`,
+                subject: initialSubject ?? run.plan.subject_ids[0] ?? null } : null);
   const [selected, setSelected] = useState<string | null>(null);
   const [reviews, setReviews] = useState<Record<string, ReviewView>>({});
 
@@ -188,7 +189,7 @@ function Timeline({ run, t, devs, changes, cands, initialSubject, initialDay }: 
     setDrawer({ kind: "citation", refs, candidate: cv, label: `${label} of window #${cv.candidate.rank}` });
   }
   function openDay(day: string) {
-    setDrawer({ kind: "window", days: [day], candidate: null, label: `${day} UTC` });
+    setDrawer({ kind: "window", days: [day], candidate: null, label: `${day} UTC`, subject: subj ?? run.plan.subject_ids[0] ?? null });
   }
   // A drawer opened for a candidate keeps the latest review (claims become selectable once a review completes).
   const drawerTarget = drawer && drawer.candidate

@@ -129,6 +129,22 @@ describe("AI governance", () => {
     expect(screen.getByText(/No transferred evidence in the records read/)).toBeTruthy();
   });
 
+  it("moves between panels with the arrow keys, one tab stop for the tab list (21B)", async () => {
+    stub();
+    await open();
+    const local = screen.getByRole("tab", { name: "Local models" });
+    expect(local.getAttribute("tabindex")).toBe("0");
+    expect(screen.getByRole("tab", { name: "Downloads" }).getAttribute("tabindex")).toBe("-1");
+    local.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    const dl = screen.getByRole("tab", { name: "Downloads" });
+    expect(document.activeElement).toBe(dl);
+    expect(dl.getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByRole("table", { name: "Downloads by subject and model" })).toBeTruthy();
+    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}");
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "AI timeline" }));
+  });
+
   it("distinguishes user, service, delegated agent and unresolved identities", async () => {
     stub();
     const table = await open();

@@ -154,7 +154,8 @@ def test_individual_results_unchanged_with_or_without_peers():
 
 @pytest.fixture
 def api(tmp_path):
-    s = Settings(state_dir=tmp_path / "state", scratch_dir=tmp_path / "scratch", worker_in_process=False)
+    s = Settings(state_dir=tmp_path / "state", scratch_dir=tmp_path / "scratch", worker_in_process=False,
+                 enabled_modules=frozenset({"analytics"}))  # 21B-M1: analytics routes are module-gated
     app = create_app(s)
     e = type("Env", (), {})()
     e.db, e.c, e.h = app.state.db, TestClient(app), {}

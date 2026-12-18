@@ -6,6 +6,10 @@ Every record from the `argus.worker` logger passes `SafeFields` before any handl
 - exceptions are reduced to their type name (`error_type`): messages and tracebacks can quote record content.
 
 Use `event("job.finished", job_id=..., state=...)`; never log through another logger from worker code.
+
+`configure_logging()` (called by the app factory and `python -m argus.worker`) sends every `argus.*` record at INFO
+and above to stderr through `SafeFormatter`: the message, then only whitelisted fields as `key=value` (unsafe values
+`redacted`); exceptions appear as `error_type` only, never their message or traceback.
 """
 
 import logging
@@ -14,6 +18,7 @@ import re
 ALLOWED_FIELDS = frozenset({
     "worker_id", "job_id", "kind", "state", "attempt", "windows", "windows_total", "count", "bytes",
     "limit_bytes", "duration_ms", "error_code", "error_type", "recovered", "removed", "skipped",
+    "rule_id", "code", "revisions",
 })
 _EVENT = re.compile(r"^[a-z][a-z0-9_.]{0,63}$")
 _TOKEN = re.compile(r"^[A-Za-z0-9_.:-]{0,128}$")
@@ -46,6 +51,35 @@ class SafeFields(logging.Filter):
 
 log = logging.getLogger("argus.worker")
 log.addFilter(SafeFields())
+
+
+class SafeFormatter(logging.Formatter):
+    """`<time> <LEVEL> <logger> <message> key=value ...` with whitelisted fields only; no exception text."""
+
+    def __init__(self) -> None:
+        super().__init__("%(asctime)s %(levelname)s %(name)s %(message)s")
+
+    def format(self, record: logging.LogRecord) -> str:
+        fields = {k: v for k, v in vars(record).items() if k in ALLOWED_FIELDS}
+        if record.exc_info and "error_type" not in fields:
+            exc = record.exc_info[1]
+            fields["error_type"] = type(exc).__name__ if exc is not None else REDACTED
+        record.message = record.getMessage()
+        record.asctime = self.formatTime(record)
+        line = self.formatMessage(record)
+        return " ".join([line] + [f"{k}={v if _safe(v) else REDACTED}" for k, v in sorted(fields.items())])
+
+
+def configure_logging(level: int = logging.INFO) -> None:
+    """Send `argus.*` records to stderr through SafeFormatter (idempotent). Other loggers are left alone."""
+    root = logging.getLogger("argus")
+    if not any(getattr(h, "argus_safe", False) for h in root.handlers):
+        handler = logging.StreamHandler()
+        handler.argus_safe = True
+        handler.setFormatter(SafeFormatter())
+        root.addHandler(handler)
+    if root.level == logging.NOTSET or root.level > level:
+        root.setLevel(level)
 
 
 def event(name: str, level: int = logging.INFO, **fields: object) -> None:

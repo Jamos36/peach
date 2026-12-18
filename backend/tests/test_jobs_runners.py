@@ -135,7 +135,10 @@ def test_launch_without_the_analytics_module_freezes_core_only(tmp_path):
     inv = launch(e)
     assert inv["plan"]["modules"] == ["core"]
     run_worker(e)
-    assert deviations(e, inv["job_id"])["state"] == "not_run"
+    assert deviations(e, inv["job_id"])["code"] == "module_unavailable"  # 21B-M1: analytics routes gated
+    with e.app.state.db.transaction() as conn:
+        assert conn.execute("SELECT count(*) FROM analytics_runs WHERE job_id = ?",
+                            (inv["job_id"],)).fetchone()[0] == 0  # analysis did not run
 
 
 def test_repeated_launch_key_keeps_the_recorded_modules(env):
@@ -217,10 +220,11 @@ def test_pipeline_runners_include_the_background_review_pass(tmp_path, monkeypat
     layers = []
     monkeypatch.setattr(background, "with_review", lambda r, *a, **kw: layers.append("review") or r)
     monkeypatch.setattr(shadow, "with_shadow", lambda r, *a, **kw: layers.append("shadow") or r)
-    s = Settings(state_dir=tmp_path / "state", config_dir=tmp_path / "config", scratch_dir=tmp_path / "scratch")
+    s = Settings(state_dir=tmp_path / "state", config_dir=tmp_path / "config", scratch_dir=tmp_path / "scratch",
+                 enabled_modules={"analytics", "rules"})
     db = Database(s.database_path)
     db.migrate()
     runners = build_runners(s, db, binder=lambda ctx, source_id: None)
     assert SINGLE in runners and PLANNED in runners
-    # analytics -> 07C background review -> 15B rule shadow, for both pipeline kinds
+    # analytics -> 07C background review -> 15B rule shadow (rules enabled, 21B-M3), for both pipeline kinds
     assert layers == ["review", "shadow", "review", "shadow"]

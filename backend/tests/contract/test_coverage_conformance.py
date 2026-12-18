@@ -636,7 +636,9 @@ def test_late_arrival_in_committed_window_is_recomputed_or_labeled_unknown(tmp_p
     else:  # cannot tell: the stale count is kept, labeled unknown and reported
         assert cps[day(0)]["events"] == 1 and cps[day(0)]["snapshot_known"] is False
         assert "src-1: snapshot unknown for" in row["reason"]
-        assert day(0) not in subject_days(f)  # not recomputed in this attempt
+        # not recomputed: the earlier attempt's committed features are kept (durable for the job, 21A-D1)
+        kept = subject_days(f)[day(0)]
+        assert (kept["events"], kept["snapshot"]) == (1, "unknown")
 
 
 # --- schema drift ------------------------------------------------------------------------------------------------

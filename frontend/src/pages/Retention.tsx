@@ -9,6 +9,10 @@ const LABEL: Record<string, string> = {
   findings: "Retained findings",
   retained_evidence: "Retained evidence",
   exports: "Exports",
+  report_versions: "Signed report versions",
+  alerts: "Alerts",
+  aigov_explanations: "AI governance explanations",
+  aigov_exceptions: "AI governance exceptions",
 };
 
 function PolicyEditor({ policy, onSaved }: { policy: RetentionPolicy; onSaved: () => void }) {
@@ -56,7 +60,8 @@ export function Retention() {
     <Page title="Retention">
       <p className="lede">
         How long ARGUS keeps what it stores. ARGUS ships no retention periods; each one is a site decision. Until a
-        period is set for a record type, no expiry is applied to it.
+        period is set for a record type, no expiry is applied to it. A change applies to records written afterwards;
+        existing records keep the expiry they were written with.
       </p>
       <Result load={policies} retry={reload}>
         {(rows) => (

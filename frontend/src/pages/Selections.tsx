@@ -9,6 +9,7 @@ import {
   type CaseView,
   type Scope,
   type Selection,
+  type SelectionEstimate,
   type SelectionLaunch,
   type SourceOption,
 } from "../api/client";
@@ -16,7 +17,8 @@ import { DataTable, type Column } from "../components/DataTable";
 import { Result, useLoad, type Load } from "../components/Load";
 import { Chip, EmptyState, ErrorText, Page } from "../components/ui";
 import { ListControls, matchesListFilters, useListFilters } from "../workspace/ListControls";
-import { BUDGET_FIELDS, formatUtc, utcInterval, type BudgetKey } from "./investigationForm";
+import { EstimatePanel } from "./EstimatePanel";
+import { ANALYSIS_MODES, BUDGET_FIELDS, emptyBudgets, formatUtc, utcInterval, type BudgetKey } from "./investigationForm";
 import {
   INPUT_MODES,
   MAX_CSV_BYTES,
@@ -332,10 +334,11 @@ function ScopeAndLaunch({ selection: s, onChanged }: { selection: Selection; onC
   const [purpose, setPurpose] = useState("");
   const [reason, setReason] = useState("");
   const [test, setTest] = useState(true);
-  const [budgetText, setBudgetText] = useState<Record<BudgetKey, string>>(
-    { max_rows: "", max_queries_per_source: "", max_transfer_bytes_per_source: "", max_elapsed_seconds: "" });
+  const [budgetText, setBudgetText] = useState<Record<BudgetKey, string>>(emptyBudgets);
   const [mode, setMode] = useState<NonNullable<SelectionLaunch["analysis_mode"]>>("survey");
   const [launchKey] = useState(newKey);
+  // 21B: launch only after a read-only estimate of exactly these sources, interval and budgets
+  const [estimate, setEstimate] = useState<{ key: string; view: SelectionEstimate } | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -373,6 +376,13 @@ function ScopeAndLaunch({ selection: s, onChanged }: { selection: Selection; onC
     reloadScopes();
   });
   const budgets = parseBudgets(budgetText);
+  const estimateBody = linked && budgets ? { scope_id: linked.scope_id, source_ids: linked.source_ids, interval: linked.interval, budgets } : null;
+  const estimateKey = estimateBody ? JSON.stringify(estimateBody) : null;
+  const current = estimate && estimate.key === estimateKey ? estimate.view : null;
+  const runEstimate = () => act(async () => {
+    if (!estimateBody || !estimateKey) return;
+    setEstimate({ key: estimateKey, view: await api.estimateSelection(s.selection_id, estimateBody) });
+  });
   const launch = () => act(async () => {
     if (budgets === null) return;
     const run = await api.launchSelection(s.selection_id, {
@@ -449,10 +459,23 @@ function ScopeAndLaunch({ selection: s, onChanged }: { selection: Selection; onC
             </label>
           </div>
           <div className="form-actions">
-            <button type="button" className="button button-primary" disabled={busy || !reason.trim() || budgets === null} onClick={launch}>
-              {busy ? "Launching…" : test ? "Launch test run" : "Launch run"}
+            <button type="button" className="button" disabled={busy || budgets === null} onClick={runEstimate}>
+              {current ? "Estimate again" : "Estimate"}
             </button>
           </div>
+          {current && current.sources.map((e) => (
+            <EstimatePanel key={e.source_id} view={{ ...e, interval: current.interval, test }} title={`Estimate: ${e.source_id}`} />
+          ))}
+          {estimate && !current && (
+            <p className="notice notice-muted" role="status">The budgets changed since the last estimate. Estimate again before launching.</p>
+          )}
+          {current && (
+            <div className="form-actions">
+              <button type="button" className="button button-primary" disabled={busy || !reason.trim() || budgets === null} onClick={launch}>
+                {busy ? "Launching…" : test ? "Launch test run" : "Launch run"}
+              </button>
+            </div>
+          )}
         </>
       )}
       {failure && <p className="error-text" role="alert"><ErrorText error={failure} /></p>}
@@ -460,11 +483,6 @@ function ScopeAndLaunch({ selection: s, onChanged }: { selection: Selection; onC
   );
 }
 
-const ANALYSIS_MODES = [
-  { id: "survey", label: "Survey", hint: "Daily aggregate counts where the source supports them; the cheapest pass." },
-  { id: "deep", label: "Deep", hint: "Aggregate counts, then a detailed scan of days with activity." },
-  { id: "exhaustive", label: "Exhaustive", hint: "A detailed scan of every day, whatever the counts." },
-] as const;
 
 const budgetInvalid = (raw: string) => raw.trim() !== "" && !(/^\d+$/.test(raw.trim()) && Number.isSafeInteger(Number(raw.trim())));
 

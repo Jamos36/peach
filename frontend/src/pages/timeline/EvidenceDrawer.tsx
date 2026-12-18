@@ -8,6 +8,7 @@ import {
   type FindingView, type Level,
 } from "../../api/analysis";
 import { describeError, type EventRow, type Interval, type SourceLink } from "../../api/client";
+import { useCan } from "../../auth";
 import { Result, useLoad } from "../../components/Load";
 import { Chip, ErrorText } from "../../components/ui";
 import { isAvailable, useModules } from "../../modules";
@@ -16,7 +17,7 @@ import { DeepReviewToggle } from "../review/DeepReviewToggle";
 import { periodText, refText } from "./RankedPeriods";
 
 export type DrawerTarget =
-  | { kind: "window"; days: string[]; candidate: CandidateView | null; label: string }
+  | { kind: "window"; days: string[]; candidate: CandidateView | null; label: string; subject?: string | null }
   | { kind: "citation"; refs: EventRef[]; candidate: CandidateView | null; label: string; lookupOnOpen?: boolean };
 
 const refKey = (r: EventRef) => `${r.source_id}|${r.raw_locator ?? ""}|${r.source_event_id ?? ""}`;
@@ -38,13 +39,14 @@ export function SourceJump({ link }: { link: SourceLink | null }) {
 
 const STATUS_TEXT: Record<EvidenceStatus, string> = {
   found: "Found at the source",
+  preserved: "Preserved excerpt",
   expired: "Expired",
   unauthorized: "Not authorized",
   not_found: "Not found at the source",
   unavailable: "Source unavailable",
 };
 const STATUS_TONE: Record<EvidenceStatus, "ok" | "warn" | "danger" | "off"> = {
-  found: "ok", expired: "off", unauthorized: "danger", not_found: "warn", unavailable: "warn",
+  found: "ok", preserved: "ok", expired: "off", unauthorized: "danger", not_found: "warn", unavailable: "warn",
 };
 
 export function EvidenceStatusChip({ status, reason }: { status: EvidenceStatus; reason: string | null }) {
@@ -94,7 +96,7 @@ export function daysPeriod(target: DrawerTarget): Interval | undefined {
   const sorted = [...target.days].sort();
   const end = new Date(`${sorted.at(-1)}T00:00:00Z`);
   end.setUTCDate(end.getUTCDate() + 1);
-  return { start: `${sorted[0]}T00:00:00Z`, end: end.toISOString() };
+  return { start: `${sorted[0]}T00:00:00Z`, end: end.toISOString().replace(".000Z", "Z") };
 }
 
 export function EvidenceDrawer({ jobId, sources, target, onClose }: {
@@ -112,7 +114,11 @@ export function EvidenceDrawer({ jobId, sources, target, onClose }: {
       return next;
     });
   const alertsOn = isAvailable(useModules(), "alerts");
-  const selectable = target.candidate !== null || alertsOn;
+  const canWrite = useCan("investigations.write");
+  // 21B: a day without a ranked window can be kept as a finding from the events the analyst selects
+  const selection = canWrite && target.kind === "window" && target.candidate === null && target.subject ? target.subject : null;
+  const forFinding = (target.candidate !== null && canWrite) || selection !== null;
+  const selectable = forFinding || alertsOn;
 
   return (
     <aside className="drawer" aria-labelledby={headingId} onKeyDown={(e) => e.key === "Escape" && onClose()}>
@@ -123,7 +129,7 @@ export function EvidenceDrawer({ jobId, sources, target, onClose }: {
       <p className="hint">Read live from the source within the run's approved scope; events are not stored. Links open the record in its own system.</p>
       {target.kind === "window"
         ? <WindowEvents jobId={jobId} sources={sources} days={target.days} chosen={chosen} onToggle={selectable ? toggle : null}
-                        forFinding={target.candidate !== null} />
+                        forFinding={forFinding} />
         : (
           <ul className="evidence-list" aria-label="Cited events">
             {target.refs.map((r) => (
@@ -133,7 +139,11 @@ export function EvidenceDrawer({ jobId, sources, target, onClose }: {
             ))}
           </ul>
         )}
-      {target.candidate && <KeepFinding jobId={jobId} cv={target.candidate} chosen={[...chosen.values()]} />}
+      {target.candidate && canWrite && <KeepFinding jobId={jobId} cv={target.candidate} chosen={[...chosen.values()]} />}
+      {selection && target.kind === "window" && (
+        <KeepFinding jobId={jobId} cv={null} chosen={[...chosen.values()]}
+                     selection={{ subject: selection, period: daysPeriod(target)!, label: periodText(daysPeriod(target)!) }} />
+      )}
       {target.candidate && <DeepReviewToggle jobId={jobId} cv={target.candidate} cited={target.kind === "citation" ? target.refs : []} />}
       <RaiseAlert basis={{ kind: "run", jobId, period: target.candidate?.candidate.period ?? daysPeriod(target) }}
                   refs={target.kind === "citation" ? target.refs : [...chosen.values()]} label={target.label} />
@@ -218,7 +228,11 @@ function newKey(): string {
 const DISPOSITIONS: DispositionState[] = ["pending", "confirmed", "rejected", "needs_context", "benign_explained"];
 const LEVELS: Level[] = ["low", "medium", "high"];
 
-export function KeepFinding({ jobId, cv, chosen }: { jobId: string; cv: CandidateView; chosen: EventRef[] }) {
+/** Keep a finding for a ranked window (`cv`), or (21B) for a day or period without one (`selection`): then the
+ *  analyst-selected events are its only basis and no statistic or review is attached. */
+export function KeepFinding({ jobId, cv, chosen, selection }: {
+  jobId: string; cv: CandidateView | null; chosen: EventRef[]; selection?: { subject: string; period: Interval; label: string };
+}) {
   const [key] = useState(newKey); // one idempotency key per form instance
   const [reason, setReason] = useState("");
   const [claims, setClaims] = useState<number[]>([]);
@@ -227,7 +241,7 @@ export function KeepFinding({ jobId, cv, chosen }: { jobId: string; cv: Candidat
   const [levels, setLevels] = useState<{ severity: string; evidence_confidence: string; novelty: string }>({ severity: "", evidence_confidence: "", novelty: "" });
   const [errors, setErrors] = useState<{ reason?: string; evidence?: string }>({});
   const [state, setState] = useState<{ busy: boolean; saved?: FindingView; failure?: ReturnType<typeof describeError> }>({ busy: false });
-  const draft = cv.review.state === "complete" ? cv.review.draft : null;
+  const draft = cv && cv.review.state === "complete" ? cv.review.draft : null;
   const ids = useId();
 
   async function submit(e: FormEvent) {
@@ -239,12 +253,15 @@ export function KeepFinding({ jobId, cv, chosen }: { jobId: string; cv: Candidat
     if (Object.keys(errs).length) return;
     setState({ busy: true });
     try {
-      const body = {
-        candidate_id: cv.candidate.candidate_id, reason: reason.trim(), claims, evidence: chosen, disposition,
+      const common = {
+        reason: reason.trim(), evidence: chosen, disposition,
         ...(uncertainty.trim() ? { uncertainty: uncertainty.trim() } : {}),
         ...Object.fromEntries(Object.entries(levels).filter(([, v]) => v)),
       };
-      setState({ busy: false, saved: await analysis.keepFinding(jobId, body, key) });
+      const saved = cv
+        ? await analysis.keepFinding(jobId, { candidate_id: cv.candidate.candidate_id, claims, ...common }, key)
+        : await analysis.keepSelectionFinding(jobId, { subject_ref: selection!.subject, period: selection!.period, ...common }, key);
+      setState({ busy: false, saved });
     } catch (err) {
       setState({ busy: false, failure: describeError(err) });
     }
@@ -259,7 +276,15 @@ export function KeepFinding({ jobId, cv, chosen }: { jobId: string; cv: Candidat
     );
   return (
     <form className="form keep-form" onSubmit={submit} noValidate aria-labelledby={`${ids}-h`}>
-      <h3 id={`${ids}-h`}>Keep as finding: window #{cv.candidate.rank}, {periodText(cv.candidate.period)}</h3>
+      <h3 id={`${ids}-h`}>
+        Keep as finding: {cv ? <>window #{cv.candidate.rank}, {periodText(cv.candidate.period)}</> : <>{selection!.subject}, {selection!.label}</>}
+      </h3>
+      {!cv && (
+        <p className="hint">
+          No ranked window covers this day. The finding rests only on the events you select and your reason: no
+          statistical ranking or model review is attached, and it can never publish.
+        </p>
+      )}
       <div className="field">
         <label htmlFor={`${ids}-reason`}>Reason (required)</label>
         <textarea id={`${ids}-reason`} rows={3} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={2000}

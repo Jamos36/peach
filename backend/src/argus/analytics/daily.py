@@ -1,10 +1,11 @@
-"""Daily per-account feature values from the pipeline's scratch features (06A). Vectorized Polars.
+"""Daily per-account feature values from the pipeline's job features (06A; every committed window of every attempt,
+21A-D1). Vectorized Polars.
 
 A day (source x subject x UTC day) is covered only when every window of it was `examined` and the examined
 windows add up to the whole day. Anything else is a gap with a reason and gets no value, never zero:
-not_processed (no window in this attempt), features_expired (committed by an earlier attempt; its features
-expired with that scratch), partial_day (plan boundary), overlapping_windows, or the worst window's
-coverage "state:reason".
+not_processed (no window committed or attempted), features_expired (a committed window whose features are gone:
+committed before durable window features existed, or purged), partial_day (plan boundary), overlapping_windows,
+or the worst window's coverage "state:reason".
 
 Per covered day (unit in brackets):
     events                  events / 1 day
@@ -13,7 +14,8 @@ Per covered day (unit in brackets):
     action_rate[action]     events with that action / events; detailed scans only; 0 events -> unavailable.
                             The key is the categorical action (`argus.inference.redact.category`): record text
                             that is not a vocabulary token counts under `other` (D-019)
-    distinct_applications   distinct normalized process names / 1 day; detailed scans only
+    distinct_applications   distinct applications (normalized process names, keyed digests in job features) / 1 day;
+                            detailed scans only
     new_applications        names absent from every covered detailed day in [day - lookback, day) / 1 day;
                             no such prior day -> cold_start; prior gap days are noted
     command_family_events[family]   events whose process maps to the family / 1 day; detailed scans only
@@ -139,6 +141,8 @@ def daily_values(features: Features, config: AnalyticsConfig, days: pl.DataFrame
     parts.append(_new_applications(apps, detailed, days, config.lookback_days))
 
     lookup = config.family_lookup()
+    if features.application_key is not None:  # job features hold keyed digests, never names (D-019)
+        lookup = {k: f for n, f in lookup.items() if (k := features.application_key(n)) is not None}
     fam = (apps.with_columns(key=c("app").replace_strict(lookup, default=UNCLASSIFIED, return_dtype=pl.String()))
            .group_by(*_DAY_KEY, "key").agg(n=c("n").sum()))
     f = _keyed(fam, detailed)

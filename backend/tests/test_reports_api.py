@@ -25,7 +25,7 @@ from argus.db import ts
 from argus.reports import formats as rf
 from argus.reports.render import md_escape
 
-MODULES = frozenset({"file_export", "analytics", "discovery", "inference", "alerts"})
+MODULES = frozenset({"file_export", "analytics", "discovery", "inference", "alerts", "reports"})
 EVIL = '=HYPERLINK("http://x.invalid/a","b") <script>alert(1)</script> [c](javascript:alert(2)) <img src=x>'
 NOTE = "@SUM(1+1) note-zq <iframe src=x></iframe>"
 RECO = "+recommend-zq\n# not a heading\n<b>bold</b>"

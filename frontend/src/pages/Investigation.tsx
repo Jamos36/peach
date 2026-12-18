@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 import {
   api,
+  ApiError,
   type EventPage,
   type EventRow,
   type Investigation,
@@ -24,6 +25,11 @@ import { BudgetStop } from "./review/BudgetStop";
 import { ListControls, matchesListFilters, useListFilters } from "../workspace/ListControls";
 import { BookmarkButton, type WindowTarget } from "../workspace/Bookmarks";
 import { usePublishAssistantContext } from "../assistant/context";
+import { reconciliation } from "../api/reconciliation";
+import { CoverageLabelFact, CoveragePolicyPanel, ExplorationPanel } from "./reconciliation/CoveragePolicy";
+import { ReconciliationTab } from "./reconciliation/ReconciliationTab";
+import type { CoverageReport } from "../api/reconciliation";
+import type { Load } from "../components/Load";
 import { linkAvailable, linkToken, onLinkChange, openLinkedWindow, postLink, setLinkToken } from "../workspace/linked";
 
 const STATE_TONE: Record<JobState, "ok" | "warn" | "danger" | "off"> = {
@@ -33,9 +39,10 @@ const STATE_TONE: Record<JobState, "ok" | "warn" | "danger" | "off"> = {
 const ACTIVE: JobState[] = ["queued", "running"];
 const ENDED: JobState[] = ["complete", "partial", "cancelled", "failed"];
 
-type Tab = "timeline" | "subjects" | "coverage" | "events" | "commands" | "graph" | "budgets";
+type Tab = "timeline" | "subjects" | "coverage" | "reconciliation" | "events" | "commands" | "graph" | "budgets";
 const TABS: { id: Tab; label: string }[] = [
   { id: "timeline", label: "Timeline" }, { id: "subjects", label: "Subjects" }, { id: "coverage", label: "Coverage by day" },
+  { id: "reconciliation", label: "Reconciliation" },
   { id: "events", label: "Events" }, { id: "commands", label: "Commands" }, { id: "graph", label: "Relationships" },
   { id: "budgets", label: "Budgets" },
 ];
@@ -139,6 +146,11 @@ function Detail({ run, initialWindow }: { run: Investigation; initialWindow?: Wi
   const tabs = TABS.filter((t) => (t.id !== "commands" || commandsOn) && (t.id !== "graph" || graphOn));
   const [graphWindow, setGraphWindow] = useState<WindowTarget | undefined>(undefined);
   const state = progress.state === "ok" ? progress.value.state : run.state;
+  // 08B: the server's coverage label (exhaustive or partial with reasons); needs the discovery module.
+  const discoveryOn = isAvailable(modules, "discovery");
+  const fetchPolicy = useCallback((s: AbortSignal) => (discoveryOn ? reconciliation.coveragePolicy(run.job_id, s)
+    : Promise.reject(new ApiError(424, "module_unavailable", "the discovery module is not available"))), [discoveryOn, run.job_id]);
+  const [policy, reloadPolicy] = useLoad(fetchPolicy);
   usePublishAssistantContext({ caseId: run.case_id, jobId: run.job_id });
 
   // Measured progress only: poll while the run is queued or running.
@@ -182,6 +194,7 @@ function Detail({ run, initialWindow }: { run: Investigation; initialWindow?: Wi
           <dt>Interval</dt><dd>{formatUtc(plan.interval.start)} up to {formatUtc(plan.interval.end)} (exclusive)</dd>
           <dt>Reason</dt><dd>{plan.purpose}</dd>
           <dt>Scope</dt><dd><code>{plan.scope_ref}</code></dd>
+          <CoverageLabelFact load={policy} />
         </dl>
         <RunActions jobId={run.job_id} fallback={state} onChanged={reloadProgress} />
         <div className="form-actions workspace-actions">
@@ -215,7 +228,8 @@ function Detail({ run, initialWindow }: { run: Investigation; initialWindow?: Wi
                                          initialSubject={timelineSubject ?? timelineWindow?.subject ?? undefined}
                                          initialDay={timelineDay} initialWindow={timelineSubject || timelineDay ? undefined : timelineWindow} />
           : tab === "subjects" ? <SubjectProgressPanel jobId={run.job_id} active={ACTIVE.includes(state)} onOpenTimeline={openTimeline} />
-          : tab === "coverage" ? <CoverageTab jobId={run.job_id} />
+          : tab === "coverage" ? <CoverageTab jobId={run.job_id} policy={policy} retryPolicy={reloadPolicy} discoveryOn={discoveryOn} />
+          : tab === "reconciliation" ? <ReconciliationTab run={run} />
           : tab === "budgets" ? <BudgetPanel jobId={run.job_id} state={state} />
           : tab === "graph" ? <GraphTab run={run} onOpenTimeline={openTimelineWindow} />
           : tab === "commands" ? <CommandsTab run={run} onOpenDay={(day, subject) => openTimeline(subject ?? run.plan.subject_ids[0] ?? "", day)} />
@@ -244,7 +258,9 @@ const COVERAGE_LABEL: Record<WindowCoverage["state"], string> = {
   not_committed: "Not committed (gap)",
 };
 
-function CoverageTab({ jobId }: { jobId: string }) {
+function CoverageTab({ jobId, policy, retryPolicy, discoveryOn }: {
+  jobId: string; policy: Load<CoverageReport>; retryPolicy: () => void; discoveryOn: boolean;
+}) {
   const fetchCoverage = useCallback((s: AbortSignal) => api.coverage(jobId, s), [jobId]);
   const [load, retry] = useLoad(fetchCoverage);
   const columns: Column<WindowCoverage>[] = [
@@ -265,6 +281,8 @@ function CoverageTab({ jobId }: { jobId: string }) {
           <p className="hint">Counts are measured per committed UTC day. A day not committed yet (or whose query failed) is a gap, not zero activity.</p>
           <DataTable caption="Coverage by UTC day" columns={columns} rows={cov.windows} rowKey={(w) => `${w.source_id}|${w.start}`}
                      empty={<p>The run has no day windows.</p>} />
+          <CoveragePolicyPanel load={policy} retry={retryPolicy} />
+          {discoveryOn && <ExplorationPanel jobId={jobId} />}
         </>
       )}
     </Result>

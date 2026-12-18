@@ -7,8 +7,11 @@ const alertsAbsent = mod("alerts", { status: "absent", reason: "implementation n
 const discoveryMissing = mod("discovery", { status: "dependency_missing", reason: "required capability unavailable", ui_routes: ["/discovery"], analyses: ["ranked review periods"], missing_capabilities: ["analytics.baseline"] });
 const srcDisabled = mod("src-1", { status: "disabled", reason: "not enabled in settings", ui_routes: ["/setup/sources/src-1"], analyses: ["src-1 retrieval"], provides: ["source.src-1"] });
 
+const analyst = { user_id: "user-a", username: "user-a", roles: ["analyst"] };
+
+/** Signed in as an analyst: navigation is role-aware (21B), and these checks are about modules. */
 function setup(...extra: ReturnType<typeof mod>[]) {
-  stubApi({ "/modules": { body: modulesResponse([core, ...extra]) } });
+  stubApi({ "/auth/me": { body: analyst }, "/modules": { body: modulesResponse([core, ...extra]) } });
 }
 
 describe("module-aware routes", () => {
@@ -32,6 +35,14 @@ describe("module-aware routes", () => {
     expect(within(nav).queryByRole("link", { name: "Discovery" })).toBeNull();
     expect(within(nav).getByRole("link", { name: "Investigations" })).toBeTruthy();
     expect(within(nav).getByRole("link", { name: "Modules" })).toBeTruthy();
+  });
+
+  it("lists analysis modules without a page of their own only by route, not in navigation", async () => {
+    setup(mod("commands"), mod("graph"));
+    renderAt("/");
+    const nav = await screen.findByRole("navigation", { name: "Primary" });
+    expect(within(nav).queryByRole("link", { name: "Commands" })).toBeNull();
+    expect(within(nav).queryByRole("link", { name: "Relationships" })).toBeNull();
   });
 
   it("renders the page and nav entry when the module is available", async () => {

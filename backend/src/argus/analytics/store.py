@@ -10,8 +10,9 @@ or wrap a runner:
 
 Analysis runs only when the approved plan lists the "analytics" module. With config.changes set (06B), change
 points and context (access, telemetry, workload) are computed too, and every stored deviation carries its
-context and classification hint. Feature frames stay in memory and
-scratch (temporary profiles expire with scratch); only Deviation records (numbers and labels) are stored, with
+context and classification hint. Features are read from the job's committed windows (durable per window,
+deleted with their checkpoints, 21A-D1), so a resumed job analyzes every attempt's windows; Deviation records
+(numbers and labels) are stored with
 the checkpoint retention, and are deleted once the job's checkpoints are gone (migration 0006 / 0008 triggers).
 """
 
@@ -151,8 +152,8 @@ def analyze(ctx: JobContext, config: AnalyticsConfig | None, db: Database,
 
 def with_analysis(runner: Runner, config: Callable[[], AnalyticsConfig | None], db: Database,
                   inputs: Callable[[], ChangeInputs | None] | None = None) -> Runner:
-    """Run `runner`, then analyze while its scratch features still exist. Stop signals propagate; an analysis
-    error is recorded (type name only) and leaves the pipeline outcome unchanged. `inputs` supplies the site's
+    """Run `runner`, then analyze its committed window features (and this attempt's uncommitted gaps from
+    scratch). Stop signals propagate; an analysis error is recorded (type name only) and leaves the pipeline outcome unchanged. `inputs` supplies the site's
     directory, grants and workload calendar for 06B context (loaded per job, job memory only)."""
 
     def run(ctx: JobContext) -> Outcome:

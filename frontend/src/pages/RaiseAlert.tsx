@@ -2,6 +2,7 @@
 // drawer. Test mode is the default and stays a local draft with no external effect. Production is offered only
 // when the server reports it authorized for the deployment; the server checks it again (and refuses test runs).
 
+import { useCan } from "../auth";
 import { useCallback, useId, useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import { alertsApi, type Alert, type AlertMode, type NewAlert } from "../api/alerts";
@@ -18,7 +19,8 @@ export type AlertBasis =
 
 /** Hidden entirely when the alerts module is not available on this server. */
 export function RaiseAlert(props: { basis: AlertBasis; refs: EventRef[]; label: string }) {
-  if (!isAvailable(useModules(), "alerts")) return null;
+  const canRaise = useCan("alerts.create"); // 21B: hidden from roles that cannot raise alerts
+  if (!isAvailable(useModules(), "alerts") || !canRaise) return null;
   return <RaiseAlertForm {...props} />;
 }
 

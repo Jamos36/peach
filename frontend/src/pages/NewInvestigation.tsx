@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   api,
@@ -9,11 +9,13 @@ import {
   type SourceOption,
 } from "../api/client";
 import { useLoad, Result, type Load } from "../components/Load";
-import { Chip, EmptyState, ErrorText, Page, SetupActions } from "../components/ui";
+import { EmptyState, ErrorText, Page, SetupActions } from "../components/ui";
 import { investigationBlocker, useModules } from "../modules";
 import { readPref, writePref } from "../workspace/storage";
+import { EstimatePanel } from "./EstimatePanel";
 import { MultiSubjectForm } from "./Selections";
 import {
+  ANALYSIS_MODES,
   BUDGET_FIELDS,
   dayCount,
   emptyForm,
@@ -97,7 +99,8 @@ function MultiGuide() {
         <li><strong>Subjects.</strong> Choose the case, then paste IDs, upload a CSV, draw a random sample or reuse a case. The server records duplicates and exclusions; nothing is widened.</li>
         <li><strong>Scope and sources.</strong> Request a scope naming exactly these subjects, the sources and the UTC days. Someone other than you approves it.</li>
         <li><strong>Interval.</strong> The run covers the approved interval in UTC day windows.</li>
-        <li><strong>Budgets.</strong> Optional limits per source and for rows. A run that reaches one stops with partial results you can review, then revise and resume.</li>
+        <li><strong>Budgets and depth.</strong> Optional limits per source, for rows and for model tokens and requests, and the analysis depth (survey, deep or exhaustive). A run that reaches a limit stops with partial results you can review, then revise and resume.</li>
+        <li><strong>Estimate.</strong> A read-only measurement per source. Figures a source cannot measure stay unknown.</li>
         <li><strong>Launch.</strong> Runs are resumable. Each subject's windows can be reviewed as they are committed, while the run continues.</li>
       </ol>
     </section>
@@ -215,9 +218,14 @@ function SingleSourceForm({ guided = false }: { guided?: boolean }) {
         )}
       </Result>
       <FieldError id="caseId-error" error={shown ? errors.caseId : undefined} />
-      {cases.state === "ok" && cases.value.length === 0 && (
+      {cases.state === "ok" && (cases.value.length === 0 ? (
         <NewCase onCreated={(c) => { reloadCases(); set("caseId", c.case_id); }} />
-      )}
+      ) : (
+        <details className="new-case">
+          <summary>Create a new case</summary>
+          <NewCase onCreated={(c) => { reloadCases(); setValues({ ...emptyForm(), caseId: c.case_id, test: values.test }); }} />
+        </details>
+      ))}
     </div>
   );
   const scopeFields = (
@@ -320,6 +328,18 @@ function SingleSourceForm({ guided = false }: { guided?: boolean }) {
             <FieldError id={`${b.key}-error`} error={shown ? errors[b.key] : undefined} />
           </div>
         ))}
+        <div className="field">
+          <label htmlFor="inv-depth">Analysis depth</label>
+          <select id="inv-depth" value={values.analysisMode} aria-describedby="inv-depth-hint"
+                  onChange={(e) => set("analysisMode", e.target.value as FormValues["analysisMode"])}>
+            <option value="">Default: single-source run</option>
+            {ANALYSIS_MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </select>
+          <span id="inv-depth-hint" className="hint">
+            {values.analysisMode ? ANALYSIS_MODES.find((m) => m.id === values.analysisMode)!.hint
+              : "Reads and scans every day of the one source. Choose a depth to run under the aggregate-first planner with that coverage policy."}
+          </span>
+        </div>
         <label className="check field-wide">
           <input type="checkbox" checked={values.test} onChange={(e) => set("test", e.target.checked)} />
           Test run: no alerts, notifications, publication or production cases
@@ -424,7 +444,7 @@ function SingleSourceForm({ guided = false }: { guided?: boolean }) {
           {reasonField}
         </div>
 
-        <h2 className="form-subtitle">Budgets</h2>
+        <h2 className="form-subtitle">Budgets and depth</h2>
         {budgetFields}
 
         {failureText}
@@ -452,8 +472,8 @@ const GUIDED_STEPS = [
     explain: "The system that holds the records. Records are read in place; events are not copied into ARGUS." },
   { id: "interval", title: "Interval", fields: ["from", "to", "reason"],
     explain: "The first and last UTC day to review, inside the scope. Each UTC day is one window: progress is counted in committed windows. The reason is recorded with the run and in the audit trail." },
-  { id: "budgets", title: "Budgets", fields: BUDGET_FIELDS.map((b) => b.key),
-    explain: "Optional limits. A run that reaches one stops with partial results; you can review them, raise the limit and resume without losing what was spent or committed." },
+  { id: "budgets", title: "Budgets and depth", fields: BUDGET_FIELDS.map((b) => b.key),
+    explain: "Optional limits, including model tokens and requests. A run that reaches one stops with partial results; you can review them, raise the limit and resume without losing what was spent or committed. The analysis depth sets the coverage policy: survey, deep or exhaustive." },
   { id: "estimate", title: "Estimate", fields: [],
     explain: "A read-only measurement of the work. Figures the source cannot measure stay unknown; nothing is guessed." },
   { id: "launch", title: "Launch", fields: [],
@@ -579,44 +599,5 @@ function ScopeRequestForm({ caseId, sources, open, onRequested }:
         <button type="button" className="button" disabled={!ready} onClick={submit}>Request scope</button>
       </div>
     </details>
-  );
-}
-
-const BYTES = new Intl.NumberFormat(undefined);
-
-function Measured({ value, unit }: { value: number | null; unit?: string }) {
-  if (value === null) return <span className="unknown">Unknown</span>;
-  return <span className="tabular">{BYTES.format(value)}{unit ? ` ${unit}` : ""}</span>;
-}
-
-const FIGURE_LABEL: Record<string, string> = { rows: "rows", transfer_bytes: "transfer bytes", queries: "queries" };
-
-export function EstimatePanel({ view, children }: { view: EstimateView; children?: ReactNode }) {
-  return (
-    <section className="panel" aria-labelledby="estimate-title">
-      <h2 id="estimate-title">Estimate {view.test && <Chip tone="off">Test run</Chip>}</h2>
-      <dl className="facts">
-        <dt>Rows</dt><dd><Measured value={view.rows} /></dd>
-        <dt>Transfer</dt><dd><Measured value={view.transfer_bytes} unit="bytes" /></dd>
-        <dt>Queries</dt><dd><Measured value={view.queries} /></dd>
-        <dt>UTC day windows</dt><dd className="tabular">{view.windows}</dd>
-        <dt>Measured by</dt><dd>{view.basis.join("; ")}</dd>
-      </dl>
-      {view.unknown.length > 0 && (
-        <p className="unknowns">
-          Not measured by this source: {view.unknown.map((u) => FIGURE_LABEL[u] ?? u).join(", ")}. They stay
-          unknown; the run does not assume a value.
-        </p>
-      )}
-      {view.truncated && <p className="unknowns">A read bound cut the count short, so the row total is unknown.</p>}
-      {view.warnings.length > 0 && (
-        <ul className="check-list">
-          {view.warnings.map((w) => (
-            <li key={w.code}><Chip tone="warn">{w.code}</Chip> <span className="chip-note">{w.message}</span></li>
-          ))}
-        </ul>
-      )}
-      {children}
-    </section>
   );
 }
