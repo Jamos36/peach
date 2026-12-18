@@ -135,13 +135,14 @@ class Worker:
         self.clean_scratch()
         return True
 
-    def recover(self) -> int:
+    def recover(self, own: bool = False) -> int:
         """Recover running jobs not owned by this instance (it holds the worker lease, so their owner is gone
-        or superseded). Each job is recovered once: the update is guarded on its old owner."""
+        or superseded); with `own`, also this instance's (only when none of its jobs is executing). Each job is
+        recovered once: the update is guarded on its old owner."""
         recovered = 0
         with self.db.transaction() as conn:
-            rows = conn.execute("SELECT * FROM jobs WHERE state = ? AND lease_owner IS NOT ?",
-                                (JobState.running, self.instance_id)).fetchall()
+            rows = conn.execute("SELECT * FROM jobs WHERE state = ? AND (lease_owner IS NOT ? OR ?)",
+                                (JobState.running, self.instance_id, own)).fetchall()
         for row in rows:
             shutil.rmtree(self._scratch(row["run_id"]), ignore_errors=True)
             progress = progress_note(row["windows_committed"], row["windows_total"])
@@ -324,23 +325,45 @@ class Worker:
     # Loop -----------------------------------------------------------------------------------------------
 
     def run_forever(self) -> None:
-        """Wait for the worker lease, then claim jobs until stop(). Heartbeats run on a side thread."""
+        """Wait for the worker lease, then claim jobs until stop(). Heartbeats run on a side thread.
+
+        An error in one iteration (e.g. `database is locked`) is logged by type name and retried after a poll
+        interval. Whatever ends the loop, the heartbeat thread stops and the lease is released, so a stuck
+        worker never keeps renewing leases it no longer uses."""
         poll = self.settings.worker_poll_seconds
-        while not self._stop.is_set():
-            if not self.startup():
-                self._stop.wait(poll)
-                continue
-            beat = threading.Thread(target=self._beat, name="argus-worker-heartbeat", daemon=True)
-            beat.start()
-            last_purge = float("-inf")
-            while not self._stop.is_set() and self.heartbeat():
-                if time.monotonic() - last_purge >= self.settings.purge_interval_seconds:
-                    self.purge()
-                    last_purge = time.monotonic()
-                self.recover()
-                if self.run_once() is None:
+        try:
+            while not self._stop.is_set():
+                try:
+                    acquired = self.startup()
+                except Exception as e:  # noqa: BLE001 - logged by type name; retried
+                    self._loop_error(e)
+                    continue
+                if not acquired:
                     self._stop.wait(poll)
-        self.release()
+                    continue
+                threading.Thread(target=self._beat, name="argus-worker-heartbeat", daemon=True).start()
+                last_purge = float("-inf")
+                while not self._stop.is_set():
+                    try:
+                        if not self.heartbeat():
+                            break
+                        if time.monotonic() - last_purge >= self.settings.purge_interval_seconds:
+                            self.purge()
+                            last_purge = time.monotonic()
+                        # Nothing runs between iterations, so a job still running under this worker was left
+                        # behind by a failed iteration.
+                        self.recover(own=True)
+                        if self.run_once() is None:
+                            self._stop.wait(poll)
+                    except Exception as e:  # noqa: BLE001 - logged by type name; retried
+                        self._loop_error(e)
+        finally:
+            self._stop.set()  # ends the heartbeat thread
+            self.release()
+
+    def _loop_error(self, e: Exception) -> None:
+        event("worker.loop_error", 40, worker_id=self.instance_id, error_type=type(e).__name__)
+        self._stop.wait(self.settings.worker_poll_seconds)
 
     def _beat(self) -> None:
         interval = self.settings.worker_lease_seconds / 3

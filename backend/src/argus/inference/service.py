@@ -21,7 +21,7 @@ import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Self
+from typing import Any, Self
 
 import httpx
 from pydantic import BaseModel, NonNegativeInt, PositiveFloat, PositiveInt
@@ -79,7 +79,7 @@ class Usage(Contract):
 
 
 @dataclass(frozen=True)
-class StructuredResult[T: BaseModel]:
+class StructuredResult[T]:
     output: T
     provenance: ModelProvenance
     usage: Usage
@@ -179,6 +179,15 @@ class Inference:
     async def run_structured[T: BaseModel](
             self, task: str, output_type: type[T], prompt_parts: Sequence[str], data_classes: Iterable[str],
             limits: Limits, *, prompt_version: str, instructions: str | None = None) -> StructuredResult[T]:
+        agent = Agent(output_type=output_type, instructions=instructions,
+                      retries={"output": limits.output_retries, "tools": limits.output_retries})
+        return await self.run_agent(task, agent, prompt_parts, data_classes, limits, prompt_version=prompt_version)
+
+    async def run_agent[T](self, task: str, agent: Agent[Any, T], prompt_parts: Sequence[str],
+                           data_classes: Iterable[str], limits: Limits, *, prompt_version: str,
+                           deps: Any = None) -> StructuredResult[T]:
+        """Run a caller-built agent (fixed tools, output type and validators) on the task's route, under the same
+        data-class check, limits, error mapping and fallback rules as run_structured."""
         data_classes = frozenset(data_classes)
         routes = self.routes(task)
         check_data_classes(routes[0].provider, data_classes)
@@ -191,8 +200,8 @@ class Inference:
                 log.info("inference.fallback task=%s after=%s provider=%s", task, primary_error.code,
                          route.provider.id)
             try:
-                return await self._run_on_route(route, output_type, prompt_parts, limits, prompt_version,
-                                                instructions, primary_error)
+                return await self._run_on_route(route, agent, deps, prompt_parts, limits, prompt_version,
+                                                primary_error)
             except InferenceError as exc:
                 if route.role == "fallback":
                     raise
@@ -200,17 +209,15 @@ class Inference:
         assert primary_error is not None
         raise primary_error
 
-    async def _run_on_route[T: BaseModel](self, route: Route, output_type: type[T], prompt_parts: Sequence[str],
-                                          limits: Limits, prompt_version: str, instructions: str | None,
-                                          primary_error: InferenceError | None) -> StructuredResult[T]:
-        agent = Agent(output_type=output_type, instructions=instructions,
-                      retries={"output": limits.output_retries, "tools": limits.output_retries})
+    async def _run_on_route[T](self, route: Route, agent: Agent[Any, T], deps: Any, prompt_parts: Sequence[str],
+                               limits: Limits, prompt_version: str,
+                               primary_error: InferenceError | None) -> StructuredResult[T]:
         usage_limits = UsageLimits(request_limit=limits.requests, tool_calls_limit=limits.tool_calls,
                                    total_tokens_limit=limits.total_tokens)
         log_fields = (route.task, route.provider.id, route.model_name, route.role)
         try:
             async with self.open_route(route, timeout=limits.timeout_seconds) as bound:
-                result = await agent.run(list(prompt_parts), model=bound.model, usage_limits=usage_limits,
+                result = await agent.run(list(prompt_parts), model=bound.model, deps=deps, usage_limits=usage_limits,
                                          timeout=limits.timeout_seconds)
         except Exception as exc:  # noqa: BLE001 - mapped to a safe code; SDK messages may echo bodies
             error = map_error(exc)

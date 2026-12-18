@@ -1,3 +1,4 @@
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -7,15 +8,27 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from argus.api import access, install_error_handlers, investigations, routes, runs, scopes, settings_routes
-from argus.auth import is_configured
+from argus.api import (
+    access,
+    analytics_routes,
+    discovery_routes,
+    install_error_handlers,
+    investigations,
+    routes,
+    runs,
+    scopes,
+    selections,
+    settings_routes,
+    timeline_routes,
+)
+from argus.auth import is_configured, issue_setup_token
 from argus.contracts import ErrorEnvelope
 from argus.db import Database
 from argus.jobs.binding import default_factory, make_binder
-from argus.pipeline import KIND, make_runner
+from argus.jobs.runners import build_runners, load_discovery_config
 from argus.registry import ModuleRegistry
 from argus.settings import Settings
-from argus.worker import RUNNERS, Worker
+from argus.worker import Worker
 
 # Reachable while unconfigured (no admin yet). Everything else under /api answers setup_required.
 _UNCONFIGURED_OPEN = ("/api/v1/health", "/api/v1/version")
@@ -61,14 +74,23 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
     app.state.db = Database(settings.database_path)
     app.state.db.migrate()
     app.state.configured = False  # cached once true; admins cannot be removed through the API
+    with app.state.db.transaction() as conn:
+        if not is_configured(conn):
+            issue_setup_token(settings)  # fresh per start; POST /setup/admin needs it
+    app.state.login_slots = threading.BoundedSemaphore(settings.login_hash_concurrency)
     # Source adapters are built only through this factory (argus.adapters convention), after the scope gate.
     app.state.adapter_factory = default_factory
     # Identity directory provider for sources with subject_identity "directory"; none is configured yet.
     app.state.identity_directory = None
+
+    def directory():
+        return app.state.identity_directory() if app.state.identity_directory else None
+
     binder = make_binder(settings, app.state.db,
-                         factory=lambda *a, **kw: app.state.adapter_factory(*a, **kw),
-                         directory=lambda: app.state.identity_directory() if app.state.identity_directory else None)
-    app.state.runners = {**RUNNERS, KIND: make_runner(settings, binder)}
+                         factory=lambda *a, **kw: app.state.adapter_factory(*a, **kw), directory=directory)
+    app.state.runners = build_runners(settings, app.state.db, binder, directory=directory)
+    # 08A discovery site configuration (approved file, no defaults); None reports config_unset.
+    app.state.discovery_config = load_discovery_config(settings)
 
     def configured() -> bool:
         if not app.state.configured:
@@ -87,7 +109,8 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
 
     install_error_handlers(app)
     # runs before investigations: its fixed paths (/investigations/sources) precede /investigations/{job_id}.
-    for module in (routes, access, scopes, runs, investigations, settings_routes):
+    for module in (routes, access, scopes, runs, investigations, settings_routes, analytics_routes,
+                   discovery_routes, selections, timeline_routes):
         app.include_router(module.router)
     dist = settings.frontend_dist
     if dist is not None and (Path(dist) / "index.html").is_file():

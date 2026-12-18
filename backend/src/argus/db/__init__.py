@@ -28,8 +28,9 @@ __all__ = [
     "ts",
 ]
 
-# Tables whose rows carry `expires_at` and are deleted once expired.
-EXPIRING_TABLES = ("sessions", "checkpoints", "findings", "retained_evidence", "exports")
+# Tables whose rows carry `expires_at` and are deleted once expired (analytics rows take the checkpoints expiry).
+EXPIRING_TABLES = ("sessions", "checkpoints", "findings", "retained_evidence", "exports", "login_throttle",
+                   "analytics_runs", "analytics_deviations", "analytics_changes", "analytics_context")
 
 
 def now_utc() -> datetime:

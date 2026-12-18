@@ -81,7 +81,7 @@ def _settings(tmp_path, allow=("uam.corp.internal", "other.corp.internal")):
     secrets = tmp_path / "secrets"
     secrets.mkdir(exist_ok=True)
     (secrets / "rest-src-1").write_text(TOKEN, encoding="utf-8")
-    return Settings(secrets_dir=secrets, egress_allowlist=frozenset(allow))
+    return Settings(secrets_dir=secrets, state_dir=tmp_path / "state", egress_allowlist=frozenset(allow))
 
 
 def _item(i, subj="subj-a", minutes=None):

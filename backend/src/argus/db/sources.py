@@ -4,6 +4,7 @@ import re
 import sqlite3
 from datetime import datetime
 from typing import Literal
+from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import Field, field_validator
 
@@ -15,6 +16,20 @@ _SECRET_KEY = re.compile(r"pass|secret|token|credential|api_?key|private|auth|co
 
 
 _URL_USERINFO = re.compile(r"^[a-z][a-z0-9+.-]*://[^/?#]*@", re.IGNORECASE)
+_URL = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+# Display-only (rendered as text, never fetched): consoles often address a record by query, e.g. ?q={raw_locator}.
+_QUERY_ALLOWED = frozenset({"link_template"})
+
+
+def _query_secret(key: str, url: str) -> bool:
+    """True when a URL-valued option has a query that could carry a credential (query strings end up in proxy
+    and server logs). Only link templates may have one, and then without secret-looking parameter names."""
+    query = urlsplit(url).query
+    if not query:
+        return False
+    if key not in _QUERY_ALLOWED:
+        return True
+    return any(_SECRET_KEY.search(name.lower()) for name, _ in parse_qsl(query, keep_blank_values=True))
 
 
 class SourceConfig(Contract):
@@ -42,6 +57,8 @@ class SourceConfig(Contract):
             raise ValueError("credentials must be given as secret_ref, not inline options")
         if any(isinstance(v, str) and _URL_USERINFO.search(v) for v in options.values()):
             raise ValueError("credentials must be given as secret_ref, not embedded in a URL")
+        if any(isinstance(v, str) and _URL.match(v) and _query_secret(k, v) for k, v in options.items()):
+            raise ValueError("URL options take no query string (credentials belong in secret_ref)")
         return options
 
 

@@ -89,6 +89,28 @@ def test_stage_refuses_oversize_file_and_leaves_no_copy(tmp_path):
     assert not any((tmp_path / "scratch").rglob("export.csv"))
 
 
+def test_stage_checks_scratch_quota_during_the_copy(tmp_path):
+    original = tmp_path / "big.csv"
+    original.write_bytes(b"x" * (5 << 20))
+    big = BOUNDS.model_copy(update={"max_file_bytes": 10 << 20})
+    seen = []
+
+    class Over(Exception):
+        pass
+
+    def quota_check():
+        used = sum(p.stat().st_size for p in (tmp_path / "scratch").rglob("*") if p.is_file())
+        seen.append(used)
+        if used > (2 << 20):
+            raise Over
+
+    with pytest.raises(Over):
+        stage_file(original, settings=Settings(scratch_dir=tmp_path / "scratch"), run_id="run-1",
+                   source_id="src-1", bounds=big, quota_check=quota_check)
+    assert seen and max(seen) <= (3 << 20)  # stopped within a chunk of the quota, not after the whole copy
+    assert not any((tmp_path / "scratch").rglob("big.csv"))
+
+
 def test_stage_refuses_missing_or_non_regular_file(tmp_path):
     with pytest.raises(FileRejected):
         _stage(tmp_path, tmp_path / "absent.csv")

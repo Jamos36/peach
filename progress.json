@@ -124,5 +124,35 @@
   "status": "review",
   "note": "Approved scopes (separate approver), scope check before any adapter construction, read-only estimate, idempotent launch, adapter from_source_config factories with approved definitions, binder with direct/directory identity, live event explorer within frozen scope with source deep links, checkpoint-based coverage, New Investigation and run pages. Gated by 04A. Site: real export, real approver, deep-link templates, directory provider, browser check.",
   "evidence": "backend/tests/test_runs_single_source.py, test_scopes_api.py, test_adapters_factories.py; frontend 48 tests"
+ },
+ "06A": {
+  "owner": "Gauss",
+  "status": "review",
+  "note": "Daily features (counts, unique resources, action rates, applications, new applications, command families via approved mapping), same-weekday median/MAD baselines over covered prior days, labels scored/flat/limited/cold-start/gap/unavailable, never inf/NaN; job-scoped storage + /deviations. Gated by 05A. Site: analytics config values.",
+  "evidence": "backend/tests/test_analytics_baseline.py, test_analytics_worker.py"
+ },
+ "06B": {
+  "owner": "Gauss",
+  "status": "review",
+  "note": "Site calendars, explainable change points (binary segmentation with min segment/support/effect), before/after compare, context entries (access changes, telemetry changes incl. onboarding/mapping/snapshot/source-wide shift, workload) and classification hints, /changes and /compare. Gated by 06A/04C.",
+  "evidence": "backend/tests/test_analytics_changes.py (23)"
+ },
+ "07B": {
+  "owner": "Delphi",
+  "status": "site_pending",
+  "note": "Scoped Pydantic AI session with fixed tools (get_events/get_event/get_counts) bound to frozen scope, refusals recorded, citations limited to session-retrieved ids and re-verified, count claims recomputed, redaction of secrets and unrelated identifiers, session limits and concurrency. Site: real model route with tool calling, redaction on real formats.",
+  "evidence": "backend/tests/test_inference_scoped_*.py (47)"
+ },
+ "08A": {
+  "owner": "Delphi",
+  "status": "review",
+  "note": "Candidate windows ranked by separate components (corroboration, persistence, magnitude, change points, gaps), bounded model review via 07B, only analyst-selected findings persisted as references + metadata with versioning, live evidence follow-through with expired state, may_publish always false for discovery. Gated by 06A/07B. Site: thresholds/top-K, approved route.",
+  "evidence": "backend/tests/test_discovery_*.py (28)"
+ },
+ "11A": {
+  "owner": "Watchman",
+  "status": "review",
+  "note": "Inert command parsing: shell family, launch vs captured text types, Windows/POSIX tokenization, nested commands, script refs, lineage by GUID or pid/time, obfuscation indicators as reasons, truncation/incomplete marking, redaction; static check forbids exec/subprocess/IO imports. Gated by 06A. Site: real Sysmon/4688/4104/EDR formats and limits.",
+  "evidence": "backend/tests/test_commands_*.py"
  }
 }

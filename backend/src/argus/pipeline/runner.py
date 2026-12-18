@@ -52,7 +52,7 @@ from argus.worker import (
 )
 
 from .buffer import WindowBuffer
-from .features import ACTION_DAYS, SUBJECT_DAYS, write_window
+from .features import ACTION_DAYS, PROCESS_COUNTS, PROCESS_DAYS, SUBJECT_DAYS, write_window
 from .schema import to_frame
 from .throttle import ThrottlePolicy
 
@@ -116,6 +116,29 @@ class _Tally:
                 self.mark(r.subject_ref, r.state, r.reason)
 
 
+class _Processes:
+    """Per-subject process-name counts of accepted rows (06A applications), summed per batch: memory follows the
+    distinct (subject, process name) pairs of the window, not its rows."""
+
+    _COMPACT = 64
+
+    def __init__(self) -> None:
+        self.parts: list[pl.DataFrame] = []
+
+    def add(self, good: pl.DataFrame) -> None:
+        self.parts.append(good.filter(pl.col("process_name").is_not_null())
+                          .group_by("subject_ref", "process_name").agg(pl.len().alias("events")))
+        if len(self.parts) > self._COMPACT:
+            self.parts = [self.total()]
+
+    def total(self) -> pl.DataFrame:
+        if not self.parts:
+            return pl.DataFrame(schema=PROCESS_COUNTS)
+        return (pl.concat([p.select([pl.col(c).cast(t) for c, t in PROCESS_COUNTS.items()]) for p in self.parts])
+                .group_by("subject_ref", "process_name").agg(pl.col("events").sum().cast(pl.UInt32()))
+                .sort("subject_ref", "process_name"))
+
+
 def _invalid_reason(source_id: str, subjects: tuple[str, ...], window: Window) -> pl.Expr:
     c = pl.col
     return (pl.when(c("source_id") != source_id).then(pl.lit("wrong_source"))
@@ -126,7 +149,7 @@ def _invalid_reason(source_id: str, subjects: tuple[str, ...], window: Window) -
 
 
 async def _stream(ctx: JobContext, b: SourceBinding, request: SourceRequest, window: Window, buf: WindowBuffer,
-                  tally: _Tally, batch_rows: int, hooks: "PageHooks") -> None:
+                  tally: _Tally, batch_rows: int, hooks: "PageHooks", procs: _Processes) -> None:
     reason = _invalid_reason(window.source_id, b.subject_refs, window)
     pages = b.adapter.stream_pages(request)
     try:
@@ -140,14 +163,14 @@ async def _stream(ctx: JobContext, b: SourceBinding, request: SourceRequest, win
             ctx.raise_if_cancelled()
             if hooks.after_page is not None:
                 hooks.after_page(page)
-            _take_page(ctx, b, page, window, buf, tally, batch_rows, reason)
+            _take_page(ctx, b, page, window, buf, tally, batch_rows, reason, procs)
     finally:
         if (aclose := getattr(pages, "aclose", None)) is not None:
             await aclose()
 
 
 def _take_page(ctx: JobContext, b: SourceBinding, page: Page, window: Window, buf: WindowBuffer, tally: _Tally,
-               batch_rows: int, reason: pl.Expr) -> None:
+               batch_rows: int, reason: pl.Expr, procs: _Processes) -> None:
     ctx.spend("rows", page.counts.returned)
     if page.counts.rejected is None:
         tally.source_rejected = None
@@ -168,6 +191,7 @@ def _take_page(ctx: JobContext, b: SourceBinding, page: Page, window: Window, bu
         good = df.filter(pl.col("_invalid").is_null()).drop("_invalid")
         if good.height:
             buf.add(good)
+            procs.add(good)
 
 
 def _subject_days(window: Window, subjects: tuple[str, ...], counts: pl.DataFrame, tally: _Tally,
@@ -197,6 +221,7 @@ class PageHooks:
 class WindowScan:
     subject_days: pl.DataFrame
     action_days: pl.DataFrame
+    process_days: pl.DataFrame  # per subject x process name (06A); join subject_days for coverage
     failed: bool  # the source failed: a gap, never committed
     gaps: int  # subject-days not examined
     meta: dict[str, int | float | bool | None]  # checkpoint counts
@@ -215,16 +240,19 @@ def row_budget(ctx: JobContext) -> Budgets:
 
 def scan_window(ctx: JobContext, binding: SourceBinding, w: Window, spill_name: str, batch_rows: int,
                 memory_bytes: int, budget: Budgets, hooks: PageHooks = PageHooks(), *,
-                snapshot: str | None = None, plan_reason: str | None = None) -> WindowScan:
+                snapshot: str | None = None, plan_reason: str | None = None,
+                quota_bytes: int | None = None) -> WindowScan:
     """Stream one window of one source through the buffer and summarize it. Does not commit."""
     request = SourceRequest(run_id=ctx.run_id, source_id=w.source_id, subject_refs=binding.subject_refs,
                             tenant=binding.tenant, fields=binding.fields,
                             interval=Interval(start=w.start, end=w.end), budget=budget, page_size=batch_rows)
-    buf = WindowBuffer(ctx.scratch_dir / "pipeline" / "spill" / spill_name, memory_bytes, ctx.check_scratch)
+    buf = WindowBuffer(ctx.scratch_dir / "pipeline" / "spill" / spill_name, memory_bytes, ctx.check_scratch,
+                       quota_bytes)
     tally = _Tally(binding.subject_refs)
+    procs = _Processes()
     try:
         try:
-            asyncio.run(_stream(ctx, binding, request, w, buf, tally, batch_rows, hooks))
+            asyncio.run(_stream(ctx, binding, request, w, buf, tally, batch_rows, hooks, procs))
         except Cancelled:
             with contextlib.suppress(Exception):
                 asyncio.run(binding.adapter.cancel(ctx.run_id))
@@ -242,15 +270,18 @@ def scan_window(ctx: JobContext, binding: SourceBinding, w: Window, spill_name: 
     subject_days = _subject_days(w, binding.subject_refs, counts, tally, snapshot, plan_reason)
     action_days = actions.with_columns(pl.lit(w.source_id).alias("source_id"),
                                        pl.lit(w.start).cast(ACTION_DAYS["window_start"]).alias("window_start"))
+    process_days = procs.total().with_columns(
+        pl.lit(w.source_id).alias("source_id"),
+        pl.lit(w.start).cast(PROCESS_DAYS["window_start"]).alias("window_start")).select(list(PROCESS_DAYS))
     gaps = subject_days.filter(pl.col("coverage_state") != _S.examined.value).height
     meta = {"events": int(counts["events"].sum()), "invalid_rows": tally.invalid.total(),
             "source_rejected": tally.source_rejected, "subjects": len(binding.subject_refs),
             "subjects_incomplete": gaps, "truncated": tally.truncated, "spilled": buf.spilled}
-    return WindowScan(subject_days, action_days, any(st in _FAILED for st, _ in tally.state.values()), gaps, meta)
+    return WindowScan(subject_days, action_days, process_days, any(st in _FAILED for st, _ in tally.state.values()), gaps, meta)
 
 
 def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, windows: list[Window],
-                   batch_rows: int, memory_bytes: int) -> tuple[int, int]:
+                   batch_rows: int, memory_bytes: int, quota_bytes: int | None = None) -> tuple[int, int]:
     """Process uncommitted windows of one source. Returns (failed windows, incomplete subject-days)."""
     failed = incomplete = 0
     for n, w in enumerate(windows):
@@ -259,8 +290,8 @@ def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, wind
             continue
         budget = row_budget(ctx)
         ctx.spend("source_requests", 1)
-        scan = scan_window(ctx, binding, w, f"w{n}", batch_rows, memory_bytes, budget)
-        write_window(ctx, w, scan.subject_days, scan.action_days)
+        scan = scan_window(ctx, binding, w, f"w{n}", batch_rows, memory_bytes, budget, quota_bytes=quota_bytes)
+        write_window(ctx, w, scan.subject_days, scan.action_days, scan.process_days)
         if scan.failed:
             failed += 1
             continue
@@ -277,7 +308,8 @@ def run(ctx: JobContext, settings: Settings, binder: Binder = unbound) -> Outcom
     ctx.set_windows_total(sum(len(w) for w in plan_windows.values()))
     failed = incomplete = 0
     for src, windows in plan_windows.items():
-        f, g = process_source(ctx, binder(ctx, src), src, windows, batch_rows, memory_bytes)
+        f, g = process_source(ctx, binder(ctx, src), src, windows, batch_rows, memory_bytes,
+                              settings.scratch_quota_bytes)
         failed, incomplete = failed + f, incomplete + g
     if failed or incomplete:
         return Outcome.partial(f"{failed} windows failed and not committed; {incomplete} subject-days incomplete")
@@ -300,5 +332,6 @@ def bind_file_export(settings: Settings, ctx: JobContext, source_id: str, origin
                      fields: tuple[str, ...]) -> SourceBinding:
     """Stage an authorized export into this run's scratch and bind it (the only adapter wired so far; 05A
     supplies the designated file, approved mapping and resolved subjects). Other kinds: `unbound`."""
-    staged = stage_file(original, settings=settings, run_id=ctx.run_id, source_id=source_id, bounds=bounds)
+    staged = stage_file(original, settings=settings, run_id=ctx.run_id, source_id=source_id, bounds=bounds,
+                        quota_check=ctx.check_scratch)
     return SourceBinding(FileExportAdapter(staged, fmt, mapping, bounds), subject_refs, fields)

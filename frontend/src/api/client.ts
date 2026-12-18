@@ -323,6 +323,94 @@ export interface EventPage {
   warnings: Notice[];
 }
 
+// Subject selections (backend/src/argus/api/selections.py, argus/cases/selection.py).
+
+export type SelectionMethod = "pasted" | "csv" | "random_sample" | "template" | "existing_case" | "external_alert";
+
+export type ExclusionReason =
+  | "invalid_id" | "malformed_row" | "not_in_scope" | "unresolved_identity" | "unknown_tenure"
+  | "outside_tenure" | "ineligible" | "invalid_roster_row";
+
+export interface Exclusion {
+  reason: ExclusionReason;
+  /** Exact count; `subject_ids` and `rows` list at most a bounded number of them. */
+  count: number;
+  subject_ids: string[];
+  rows: number[];
+}
+
+export interface Selection {
+  selection_id: string;
+  case_id: string;
+  method: SelectionMethod;
+  origin: "analyst" | "external";
+  status: "draft" | "scope_requested" | "launched";
+  raw_count: number;
+  unique_count: number;
+  duplicates_removed: number;
+  exclusions: Exclusion[];
+  subject_ids: string[];
+  seed: number | null;
+  as_of: string | null;
+  filters: Record<string, string[]> | null;
+  sample_size: number | null;
+  eligible_count: number | null;
+  shortage: number | null;
+  roster: { id: string; version: string; authority: string; rows: number } | null;
+  csv_column: string | null;
+  restrict_scope_id: string | null;
+  template_id: string | null;
+  template_method: string | null;
+  source_case_id: string | null;
+  source_scope_ids: string[] | null;
+  external: { integration_id: string; alert_id: string; time_hint: Interval | null } | null;
+  scope_id: string | null;
+  job_id: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface SelectionRequest {
+  method: Exclude<SelectionMethod, "external_alert">;
+  text?: string;
+  csv_column?: string;
+  scope_id?: string;
+  roster_id?: string;
+  as_of?: string;
+  filters?: Record<string, string[]>;
+  sample_size?: number;
+  seed?: number;
+  template_id?: string;
+  source_case_id?: string;
+  source_scope_id?: string;
+}
+
+export interface RosterInfo {
+  id: string;
+  version: string;
+  authority: string;
+  attributes: string[];
+}
+
+export interface SelectionTemplate {
+  template_id: string;
+  name: string;
+  method: "random_sample" | "pasted";
+  params: { roster_id: string; sample_size: number; filters: Record<string, string[]> } | { subject_ids: string[] };
+  case_id: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface SelectionLaunch {
+  scope_id?: string;
+  source_ids: string[];
+  interval: Interval;
+  reason: string;
+  budgets: Budgets;
+  test: boolean;
+}
+
 /** The server answered with an error envelope (or an unexpected status). Holds code, message and field paths only. */
 export class ApiError extends Error {
   constructor(
@@ -363,7 +451,7 @@ interface RequestOpts {
   headers?: Record<string, string>;
 }
 
-async function request<T>(method: string, path: string, opts: RequestOpts = {}): Promise<T> {
+export async function request<T>(method: string, path: string, opts: RequestOpts = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/api/v1${path}`, {
@@ -412,8 +500,8 @@ export const api = {
   login: async (username: string, password: string) =>
     (await request<{ user: User }>("POST", "/auth/login", { body: { username, password } })).user,
   logout: () => request<void>("POST", "/auth/logout"),
-  setupAdmin: (username: string, password: string) =>
-    request<User>("POST", "/setup/admin", { body: { username, password } }),
+  setupAdmin: (username: string, password: string, setupToken: string) =>
+    request<User>("POST", "/setup/admin", { body: { username, password, setup_token: setupToken } }),
 
   sources: (signal?: AbortSignal) => get<SourceView[]>("/settings/sources", signal),
   saveSource: (cfg: SourceConfig) => request<SourceConfig>("PUT", `/sources/${enc(cfg.id)}`, { body: cfg }),
@@ -449,6 +537,17 @@ export const api = {
     const qs = params.toString();
     return get<EventPage>(`/investigations/${enc(id)}/events${qs ? `?${qs}` : ""}`, signal);
   },
+  selections: (signal?: AbortSignal) => get<Selection[]>("/selections", signal),
+  selection: (id: string, signal?: AbortSignal) => get<Selection>(`/selections/${enc(id)}`, signal),
+  createSelection: (caseId: string, body: SelectionRequest) =>
+    request<Selection>("POST", `/cases/${enc(caseId)}/selections`, { body }),
+  rosters: (signal?: AbortSignal) => get<RosterInfo[]>("/selection-rosters", signal),
+  selectionTemplates: (signal?: AbortSignal) => get<SelectionTemplate[]>("/selection-templates", signal),
+  requestSelectionScope: (id: string, body: Omit<ScopeRequest, "subject_ids">) =>
+    request<Scope>("POST", `/selections/${enc(id)}/scope`, { body }),
+  /** One run per selection; repeating `key` returns it. */
+  launchSelection: (id: string, body: SelectionLaunch, key: string) =>
+    request<Investigation>("POST", `/selections/${enc(id)}/launch`, { body, headers: { "Idempotency-Key": key } }),
   cancel: (id: string) => request<Investigation>("POST", `/investigations/${enc(id)}/cancel`),
   resume: (id: string) =>
     request<Investigation>("POST", `/investigations/${enc(id)}/transitions`, { body: { target: "queued" } }),

@@ -1,12 +1,15 @@
 """04A frames: fixed schema round trip and the window buffer's spill and memory bounds. Structural fixtures only."""
 
+import contextlib
 from datetime import UTC, datetime, timedelta
 
+import duckdb
 import polars as pl
 import pytest
 
 from argus.contracts import NormalizedEvent
 from argus.pipeline import EVENT_SCHEMA, WindowBuffer, to_frame
+from argus.pipeline import buffer as buffer_mod
 from argus.worker import JobPaused, ScratchQuotaExceeded
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
@@ -106,3 +109,49 @@ def test_scratch_quota_during_spill_stops(tmp_path):
     buf.add(frames[0])
     with pytest.raises(ScratchQuotaExceeded):
         buf.add(frames[1])
+
+
+class _RecordingDuckDB:
+    """Wraps duckdb.connect: records statements; optionally fails the first query like a full temp directory."""
+
+    def __init__(self, real, fail: bool = False):
+        self.real, self.fail, self.sql = real, fail, []
+
+    def __call__(self, *a, **kw):
+        con, outer = self.real(*a, **kw), self
+
+        class Con:
+            def execute(self, sql, params=None):
+                outer.sql.append(sql)
+                if outer.fail and sql.startswith("SELECT"):
+                    raise duckdb.OutOfMemoryException("failed to offload data block; This limit was set by the "
+                                                      "'max_temp_directory_size' setting.")
+                return con.execute(sql, params) if params is not None else con.execute(sql)
+
+            def close(self):
+                con.close()
+
+        return Con()
+
+
+def _spilled(tmp_path, quota, used):
+    frames = _frames(2, 50)
+    buf = WindowBuffer(tmp_path / "spill", frames[0].estimated_size() + 1, lambda: used, quota_bytes=quota)
+    for f in frames:
+        buf.add(f)
+    return buf
+
+
+def test_duckdb_temp_directory_is_capped_at_remaining_scratch_quota(tmp_path, monkeypatch):
+    rec = _RecordingDuckDB(buffer_mod.duckdb.connect)
+    monkeypatch.setattr(buffer_mod.duckdb, "connect", rec)
+    with contextlib.suppress(JobPaused):  # the tiny memory limit may stop the aggregate; only the SET matters
+        _spilled(tmp_path, quota=10_000_000, used=4_000_000).summarize()
+    assert "SET max_temp_directory_size = '6000000B'" in rec.sql
+
+
+def test_duckdb_temp_over_quota_is_a_scratch_quota_stop(tmp_path, monkeypatch):
+    monkeypatch.setattr(buffer_mod.duckdb, "connect", _RecordingDuckDB(buffer_mod.duckdb.connect, fail=True))
+    with pytest.raises(ScratchQuotaExceeded) as e:
+        _spilled(tmp_path, quota=10_000_000, used=4_000_000).summarize()
+    assert (e.value.limit, e.value.scope) == (10_000_000, "job")

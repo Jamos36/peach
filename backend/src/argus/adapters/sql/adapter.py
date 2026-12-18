@@ -48,7 +48,7 @@ from ..common import (
     floor_time,
     require_approved,
 )
-from .dialects import DIALECTS, Dialect, SqlOptions
+from .dialects import DIALECTS, Dialect, SqlOptions, TlsRequired
 from .view import ApprovedView, Key, Templates, ViewCheck, check_columns
 
 ADAPTER = "sql"
@@ -94,12 +94,21 @@ class SqlSession:
             check_endpoint(f"https://{self._opts.host}:{self._opts.port}/", self.settings)
         except EgressDenied as e:
             raise SqlUnavailable("egress_denied", str(e)) from e
+        try:  # plaintext (or unverified TLS) only for hosts the operator listed for plain http
+            check_endpoint(f"http://{self._opts.host}:{self._opts.port}/", self.settings)
+            plaintext_ok = True
+        except EgressDenied:
+            plaintext_ok = False
+        ca = self._opts.ca_file or (str(self.settings.ca_bundle) if self.settings.ca_bundle else None)
         password = (
             self.settings.read_secret(self.source.secret_ref).get_secret_value()
             if self.source.secret_ref
             else ""
         )
-        return self.dialect.connect(self._driver, self._opts, password)
+        try:
+            return self.dialect.connect(self._driver, self._opts, password, ca_file=ca, plaintext_ok=plaintext_ok)
+        except TlsRequired as e:
+            raise SqlUnavailable("tls_required", str(e)) from e
 
     def run(self, sql: str, params: list[object] | None = None) -> tuple[list[tuple], list[str]]:
         """Run one read-only query; returns rows and column names. Driver errors become SqlUnavailable with the
@@ -466,12 +475,12 @@ class SqlViewAdapter:
                 else str(after[1])
             )
             state |= {"ts": after[0].isoformat(), "tb": key}
-        return encode_cursor(request, state)
+        return encode_cursor(self.session.settings, request, state)
 
     def _decode_cursor(self, request: SourceRequest) -> tuple[Key | None, int]:
         if request.cursor is None:
             return None, 0
-        state = decode_cursor(request, request.cursor)
+        state = decode_cursor(self.session.settings, request, request.cursor)
         try:
             n = state["n"]
             if state["v"] != self._tag or not isinstance(n, int) or isinstance(n, bool) or n < 0:

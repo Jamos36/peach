@@ -116,3 +116,21 @@ def test_source_config_rejects_credentials_embedded_in_url_options():
         SourceConfig(id="src-1", kind="elastic", name="n", read_only=True, options={"url": url})
     assert SourceConfig(id="src-1", kind="elastic", name="n", read_only=True,
                         options={"url": "https://search.example.invalid:9200"}).options["url"]
+
+
+@pytest.mark.parametrize("url", ["https://search.example.invalid:9200/?api_key=abc",
+                                 "https://search.example.invalid/x?q=1",
+                                 "HTTPS://search.example.invalid?x"])
+def test_source_config_rejects_query_strings_on_url_options(url):
+    """Query strings can carry credentials (review L-9); URL-valued options take none."""
+    with pytest.raises(ValidationError):
+        SourceConfig.model_validate(_cfg(options={"url": url}))
+
+
+def test_link_template_may_address_records_by_query_but_not_carry_secrets():
+    ok = "https://console.example.invalid/search?q={source_event_id}#/doc"
+    assert SourceConfig.model_validate(_cfg(options={"link_template": ok})).options["link_template"] == ok
+    with pytest.raises(ValidationError):
+        SourceConfig.model_validate(_cfg(options={"link_template": ok.replace("#", "&access_token=abc#")}))
+    with pytest.raises(ValidationError):
+        SourceConfig.model_validate(_cfg(options={"link_template": "https://c.example.invalid/x?api_key=abc&q=1"}))

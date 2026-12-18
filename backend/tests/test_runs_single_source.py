@@ -66,7 +66,7 @@ def env(tmp_path):
     (tmp_path / "config" / "sources").mkdir(parents=True)
     (tmp_path / "config" / "sources" / "def-1.json").write_text(json.dumps(DEFINITION))
     s = Settings(state_dir=tmp_path / "state", scratch_dir=tmp_path / "scratch", config_dir=tmp_path / "config",
-                 worker_in_process=False, enabled_modules=frozenset({"file_export"}), scratch_quota_bytes=1_000_000,
+                 import_dir=tmp_path / "exports", worker_in_process=False, enabled_modules=frozenset({"file_export"}), scratch_quota_bytes=1_000_000,
                  scratch_total_bytes=10_000_000, pipeline_memory_bytes=50_000_000, pipeline_batch_rows=50)
     app = create_app(s)
     spy = Spy()
@@ -140,6 +140,7 @@ def test_approved_account_estimate_launch_run_and_events(env):
 
     w = worker(e)
     assert w.run_once() == inv["job_id"]
+    assert callable(e.spy.calls[-1].pop("quota_check"))  # staging copy is checked against the scratch quota
     assert e.spy.calls[-1] == {"source": "src-1", "run_id": inv["run_id"], "stage": True}
     assert not (e.s.scratch_dir / inv["run_id"]).exists()  # staged copy expired with scratch
     assert e.original.exists()

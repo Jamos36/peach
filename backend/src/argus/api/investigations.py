@@ -18,6 +18,7 @@ from argus.jobs import (
     create_job,
     get_job,
     list_jobs_for_user,
+    server_run_id,
     set_state,
     to_investigation,
 )
@@ -43,14 +44,16 @@ class TransitionRequest(Contract):
 @router.post("/investigations", status_code=201)
 def launch(body: Launch, response: Response, conn: Conn, who: Writer,
            idempotency_key: Annotated[str | None, Header(max_length=200)] = None) -> Investigation:
-    """Create a draft job. Repeating the Idempotency-Key with the same body returns the same job."""
+    """Create a draft job. Repeating the Idempotency-Key with the same body returns the same job. The plan's
+    run_id is replaced by a server-chosen one (the contract field stays; any client value is ignored)."""
     if not idempotency_key:
         raise ApiError(400, "idempotency_key_required", "Idempotency-Key header is required")
     if body.plan.actor != who.username:
         raise ApiError(422, "actor_mismatch", "plan actor must be the authenticated user")
     load_in_scope(conn, who, "case", body.case_id, action="job.create")
+    plan = RunPlan.model_validate({**body.plan.model_dump(), "run_id": server_run_id(who.user_id, idempotency_key)})
     try:
-        row, created = create_job(conn, body.case_id, body.plan, who.user_id, idempotency_key)
+        row, created = create_job(conn, body.case_id, plan, who.user_id, idempotency_key)
     except IdempotencyConflict:
         raise ApiError(409, "idempotency_conflict", "Idempotency-Key was used for a different request") from None
     except RunIdConflict:

@@ -1,0 +1,286 @@
+// Evidence drawer (10A): events of a window read live from the source, or the events a claim cites, each with a
+// source jump and an on-demand evidence lookup. Analyst-selected events and claims feed "Keep as finding".
+
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router";
+import {
+  analysis, safeHttpUrl, type CandidateView, type DispositionState, type EventRef, type EvidenceStatus, type EvidenceView,
+  type FindingView, type Level,
+} from "../../api/analysis";
+import { describeError, type EventRow, type SourceLink } from "../../api/client";
+import { Result, useLoad } from "../../components/Load";
+import { Chip, ErrorText } from "../../components/ui";
+import { periodText, refText } from "./RankedPeriods";
+
+export type DrawerTarget =
+  | { kind: "window"; days: string[]; candidate: CandidateView | null; label: string }
+  | { kind: "citation"; refs: EventRef[]; candidate: CandidateView; label: string };
+
+const refKey = (r: EventRef) => `${r.source_id}|${r.raw_locator ?? ""}|${r.source_event_id ?? ""}`;
+const toRef = (l: SourceLink): EventRef => ({ source_id: l.source_id, source_event_id: l.source_event_id, raw_locator: l.raw_locator });
+
+/** Deep link as provided: an anchor only for http(s), otherwise inert text. The browser never fetches it itself. */
+export function SourceJump({ link }: { link: SourceLink | null }) {
+  if (!link) return <span className="unknown">no link</span>;
+  const href = safeHttpUrl(link.url);
+  return (
+    <span className="chip-row">
+      {href ? <a href={href} target="_blank" rel="noopener noreferrer">Open in source</a>
+        : link.url ? <span className="chip-note">link (not http): <code>{link.url}</code></span>
+        : <span className="chip-note">no source link template</span>}
+      <code title="Raw locator">{refText(link)}</code>
+    </span>
+  );
+}
+
+const STATUS_TEXT: Record<EvidenceStatus, string> = {
+  found: "Found at the source",
+  expired: "Expired",
+  unauthorized: "Not authorized",
+  not_found: "Not found at the source",
+  unavailable: "Source unavailable",
+};
+const STATUS_TONE: Record<EvidenceStatus, "ok" | "warn" | "danger" | "off"> = {
+  found: "ok", expired: "off", unauthorized: "danger", not_found: "warn", unavailable: "warn",
+};
+
+export function EvidenceStatusChip({ status, reason }: { status: EvidenceStatus; reason: string | null }) {
+  return (
+    <span className="chip-row" data-evidence-status={status}>
+      <Chip tone={STATUS_TONE[status]}>{STATUS_TEXT[status]}</Chip>
+      {reason && <code>{reason}</code>}
+    </span>
+  );
+}
+
+export function eventSummary(e: EventRow): string {
+  return [e.timestamp.replace("T", " ").replace(/(\.\d+)?(\+00:00|Z)$/, ""), e.action, e.resource, e.outcome].filter(Boolean).join(" · ");
+}
+
+function Lookup({ jobId, refValue }: { jobId: string; refValue: EventRef }) {
+  const [state, setState] = useState<{ busy: boolean; view?: EvidenceView; failure?: ReturnType<typeof describeError> }>({ busy: false });
+  async function run() {
+    setState({ busy: true });
+    try {
+      setState({ busy: false, view: await analysis.evidence(jobId, refValue) });
+    } catch (err) {
+      setState({ busy: false, failure: describeError(err) });
+    }
+  }
+  if (state.view)
+    return (
+      <span className="chip-row">
+        <EvidenceStatusChip status={state.view.status} reason={state.view.reason} />
+        {state.view.event && <span className="chip-note">{eventSummary(state.view.event)}</span>}
+      </span>
+    );
+  return (
+    <span className="chip-row">
+      <button type="button" className="link-button" disabled={state.busy} onClick={run}>{state.busy ? "Looking up…" : "Look up"}</button>
+      {state.failure && <span className="error-text"><ErrorText error={state.failure} /></span>}
+    </span>
+  );
+}
+
+export function EvidenceDrawer({ jobId, sources, target, onClose }: {
+  jobId: string; sources: string[]; target: DrawerTarget; onClose: () => void;
+}) {
+  const headingId = useId();
+  const headRef = useRef<HTMLHeadingElement>(null);
+  const [chosen, setChosen] = useState<Map<string, EventRef>>(new Map());
+  useEffect(() => headRef.current?.focus(), [target]);
+  const toggle = (r: EventRef) =>
+    setChosen((m) => {
+      const next = new Map(m);
+      if (next.has(refKey(r))) next.delete(refKey(r));
+      else next.set(refKey(r), r);
+      return next;
+    });
+  const selectable = target.candidate !== null;
+
+  return (
+    <aside className="drawer" aria-labelledby={headingId} onKeyDown={(e) => e.key === "Escape" && onClose()}>
+      <div className="drawer-head">
+        <h2 id={headingId} ref={headRef} tabIndex={-1}>Evidence: {target.label}</h2>
+        <button type="button" className="button" onClick={onClose}>Close</button>
+      </div>
+      <p className="hint">Read live from the source within the run's approved scope; events are not stored. Links open the record in its own system.</p>
+      {target.kind === "window"
+        ? <WindowEvents jobId={jobId} sources={sources} days={target.days} chosen={chosen} onToggle={selectable ? toggle : null} />
+        : (
+          <ul className="evidence-list" aria-label="Cited events">
+            {target.refs.map((r) => (
+              <li key={refKey(r)}>
+                <code>{r.source_id}</code> <code>{refText(r)}</code> <Lookup jobId={jobId} refValue={r} />
+              </li>
+            ))}
+          </ul>
+        )}
+      {target.candidate && <KeepFinding jobId={jobId} cv={target.candidate} chosen={[...chosen.values()]} />}
+    </aside>
+  );
+}
+
+function WindowEvents({ jobId, sources, days, chosen, onToggle }: {
+  jobId: string; sources: string[]; days: string[]; chosen: Map<string, EventRef>; onToggle: ((r: EventRef) => void) | null;
+}) {
+  const [source, setSource] = useState(sources[0] ?? "");
+  const [day, setDay] = useState(days[0] ?? "");
+  const [cursors, setCursors] = useState<string[]>([]);
+  const cursor = cursors.at(-1);
+  const fetchPage = useCallback((s: AbortSignal) => analysis.events(jobId, { source, window: day, cursor, limit: 50 }, s),
+                                [jobId, source, day, cursor]);
+  const [load, retry] = useLoad(fetchPage);
+  return (
+    <>
+      <div className="inline-form">
+        {sources.length > 1 && (
+          <label>Source{" "}
+            <select value={source} onChange={(e) => { setSource(e.target.value); setCursors([]); }}>
+              {sources.map((s) => <option key={s}>{s}</option>)}
+            </select>
+          </label>
+        )}
+        {days.length > 1 ? (
+          <label>UTC day{" "}
+            <select value={day} onChange={(e) => { setDay(e.target.value); setCursors([]); }}>
+              {days.map((d) => <option key={d}>{d}</option>)}
+            </select>
+          </label>
+        ) : <span className="chip-note">UTC day {day}</span>}
+      </div>
+      <Result load={load} retry={retry}>
+        {(page) => page.state === "expired" ? (
+          <p className="notice notice-muted" role="status" data-evidence-status="expired">
+            {page.reason === "scope_expired" ? "The approved scope has expired; events can no longer be read for this run."
+              : "This run's data has expired; events can no longer be read for it."} <code>{page.reason}</code>
+          </p>
+        ) : (
+          <>
+            {page.events.length === 0 ? <p className="muted">No events from {page.source_id} for the subject on this day.</p> : (
+              <ul className="evidence-list" aria-label="Events">
+                {page.events.map((e) => {
+                  const r = toRef(e.link);
+                  const k = refKey(r);
+                  return (
+                    <li key={k}>
+                      {onToggle && (
+                        <input type="checkbox" aria-label={`Use ${refText(r)} as finding evidence`} checked={chosen.has(k)}
+                               onChange={() => onToggle(r)} />
+                      )}
+                      <span className="tabular">{eventSummary(e)}</span>
+                      <SourceJump link={e.link} />
+                      <Lookup jobId={jobId} refValue={r} />
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <div className="form-actions">
+              {cursors.length > 0 && <button type="button" className="button" onClick={() => setCursors(cursors.slice(0, -1))}>Previous page</button>}
+              {page.next_cursor && <button type="button" className="button" onClick={() => setCursors([...cursors, page.next_cursor!])}>Next page</button>}
+              {page.truncated && <Chip tone="warn">Truncated by the source</Chip>}
+              {page.withheld > 0 && <Chip tone="off">{page.withheld} outside the scope withheld</Chip>}
+            </div>
+          </>
+        )}
+      </Result>
+    </>
+  );
+}
+
+const DISPOSITIONS: DispositionState[] = ["pending", "confirmed", "rejected", "needs_context", "benign_explained"];
+const LEVELS: Level[] = ["low", "medium", "high"];
+
+export function KeepFinding({ jobId, cv, chosen }: { jobId: string; cv: CandidateView; chosen: EventRef[] }) {
+  const [key] = useState(() => crypto.randomUUID()); // one idempotency key per form instance
+  const [reason, setReason] = useState("");
+  const [claims, setClaims] = useState<number[]>([]);
+  const [disposition, setDisposition] = useState<DispositionState>("pending");
+  const [uncertainty, setUncertainty] = useState("");
+  const [levels, setLevels] = useState<{ severity: string; evidence_confidence: string; novelty: string }>({ severity: "", evidence_confidence: "", novelty: "" });
+  const [errors, setErrors] = useState<{ reason?: string; evidence?: string }>({});
+  const [state, setState] = useState<{ busy: boolean; saved?: FindingView; failure?: ReturnType<typeof describeError> }>({ busy: false });
+  const draft = cv.review.state === "complete" ? cv.review.draft : null;
+  const ids = useId();
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    const errs: typeof errors = {};
+    if (!reason.trim()) errs.reason = "Give the reason for keeping this finding.";
+    if (claims.length === 0 && chosen.length === 0) errs.evidence = "Select at least one event above or one review claim with citations.";
+    setErrors(errs);
+    if (Object.keys(errs).length) return;
+    setState({ busy: true });
+    try {
+      const body = {
+        candidate_id: cv.candidate.candidate_id, reason: reason.trim(), claims, evidence: chosen, disposition,
+        ...(uncertainty.trim() ? { uncertainty: uncertainty.trim() } : {}),
+        ...Object.fromEntries(Object.entries(levels).filter(([, v]) => v)),
+      };
+      setState({ busy: false, saved: await analysis.keepFinding(jobId, body, key) });
+    } catch (err) {
+      setState({ busy: false, failure: describeError(err) });
+    }
+  }
+
+  if (state.saved)
+    return (
+      <p className="notice" role="status">
+        Finding kept (version {state.saved.finding.version}).{" "}
+        <Link to={`/findings/${encodeURIComponent(state.saved.finding.finding_id)}`}>Open finding {state.saved.finding.finding_id}</Link>
+      </p>
+    );
+  return (
+    <form className="form keep-form" onSubmit={submit} noValidate aria-labelledby={`${ids}-h`}>
+      <h3 id={`${ids}-h`}>Keep as finding: window #{cv.candidate.rank}, {periodText(cv.candidate.period)}</h3>
+      <div className="field">
+        <label htmlFor={`${ids}-reason`}>Reason (required)</label>
+        <textarea id={`${ids}-reason`} rows={3} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={2000}
+                  aria-invalid={errors.reason ? true : undefined} aria-describedby={errors.reason ? `${ids}-reason-err` : undefined} />
+        {errors.reason && <span id={`${ids}-reason-err`} className="field-error">{errors.reason}</span>}
+      </div>
+      {draft && draft.claims.length > 0 && (
+        <fieldset className="field">
+          <legend>Review claims to keep</legend>
+          {draft.claims.map((c, i) => (
+            <label key={i} className="check">
+              <input type="checkbox" checked={claims.includes(i)}
+                     onChange={() => setClaims(claims.includes(i) ? claims.filter((x) => x !== i) : [...claims, i])} />
+              {c.claim.text} ({c.claim.event_refs.length} citation{c.claim.event_refs.length === 1 ? "" : "s"})
+            </label>
+          ))}
+        </fieldset>
+      )}
+      <p className="hint">
+        Selected events: {chosen.length === 0 ? "none" : chosen.map(refText).join(", ")}.
+        {errors.evidence && <span className="field-error" role="alert"> {errors.evidence}</span>}
+      </p>
+      <div className="form-grid">
+        <div className="field">
+          <label htmlFor={`${ids}-disp`}>Disposition</label>
+          <select id={`${ids}-disp`} value={disposition} onChange={(e) => setDisposition(e.target.value as DispositionState)}>
+            {DISPOSITIONS.map((d) => <option key={d} value={d}>{d.replace("_", " ")}</option>)}
+          </select>
+        </div>
+        {(["severity", "evidence_confidence", "novelty"] as const).map((k) => (
+          <div className="field" key={k}>
+            <label htmlFor={`${ids}-${k}`}>{k === "evidence_confidence" ? "Evidence confidence" : k[0]!.toUpperCase() + k.slice(1)} (optional)</label>
+            <select id={`${ids}-${k}`} value={levels[k]} onChange={(e) => setLevels({ ...levels, [k]: e.target.value })}>
+              <option value="">Not set</option>
+              {LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
+            </select>
+          </div>
+        ))}
+        <div className="field field-wide">
+          <label htmlFor={`${ids}-unc`}>Uncertainty (optional; otherwise the review's or the statistical-basis note)</label>
+          <textarea id={`${ids}-unc`} rows={2} value={uncertainty} onChange={(e) => setUncertainty(e.target.value)} maxLength={2000} />
+        </div>
+      </div>
+      <div className="form-actions">
+        <button type="submit" className="button button-primary" disabled={state.busy}>{state.busy ? "Saving…" : "Keep as finding"}</button>
+      </div>
+      {state.failure && <p className="error-text" role="alert"><ErrorText error={state.failure} /></p>}
+    </form>
+  );
+}

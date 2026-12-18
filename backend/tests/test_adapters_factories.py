@@ -26,7 +26,7 @@ FILE_DEF = {"format": {"kind": "csv", "encoding": "utf-8", "delimiter": ",", "qu
 def s(tmp_path):
     (tmp_path / "config" / "sources").mkdir(parents=True)
     return Settings(state_dir=tmp_path / "state", scratch_dir=tmp_path / "scratch", config_dir=tmp_path / "config",
-                    egress_allowlist=frozenset({"src.internal"}))
+                    import_dir=tmp_path / "exports", egress_allowlist=frozenset({"src.internal"}))
 
 
 def define(s, name, content):
@@ -82,6 +82,44 @@ def test_file_export_definition_refusals(s, export, options, definition, code):
     with pytest.raises(DefinitionUnavailable) as err:
         file_export.from_source_config(cfg("file_export", **{"path": str(export), **options}), s)
     assert err.value.code == code
+
+
+def test_file_export_path_must_stay_inside_import_dir(s, export, tmp_path):
+    define(s, "def-1", FILE_DEF)
+    outside = tmp_path / "elsewhere.csv"
+    outside.write_text(export.read_text())
+    (export.parent / "link.csv").symlink_to(outside)
+    (export.parent / "sub").mkdir()
+    for path in (outside, export.parent / "link.csv", export.parent / ".." / "elsewhere.csv"):
+        for stage in (False, True):
+            with pytest.raises(DefinitionUnavailable) as err:
+                file_export.from_source_config(cfg("file_export", path=str(path)), s, run_id="run-1", stage=stage)
+            assert err.value.code == "path_outside_import_dir"
+    with pytest.raises(file_export.FileRejected) as rej:
+        file_export.from_source_config(cfg("file_export", path=str(export.parent / "sub")), s)
+    assert rej.value.reason == "not_a_regular_file"
+    with pytest.raises(file_export.FileRejected) as rej:
+        file_export.from_source_config(cfg("file_export", path=str(export.parent / "absent.csv")), s)
+    assert rej.value.reason == "file_unavailable"
+    # a symlink inside the root to a file inside the root is fine (it resolves inside)
+    (export.parent / "alias.csv").symlink_to(export)
+    a = file_export.from_source_config(cfg("file_export", path=str(export.parent / "alias.csv")), s)
+    assert a.staged.path == export
+
+
+def test_file_export_refused_while_import_dir_unset(s, export):
+    define(s, "def-1", FILE_DEF)
+    with pytest.raises(DefinitionUnavailable) as err:
+        file_export.from_source_config(cfg("file_export", path=str(export)), s.model_copy(update={"import_dir": None}))
+    assert err.value.code == "import_dir_unset"
+
+
+def test_file_export_staging_checks_quota_callable(s, export):
+    define(s, "def-1", FILE_DEF)
+    calls = []
+    file_export.from_source_config(cfg("file_export", path=str(export)), s, run_id="run-1", stage=True,
+                                   quota_check=lambda: calls.append(1))
+    assert calls
 
 
 def test_unapproved_mapping_is_refused(s, export):

@@ -8,12 +8,15 @@ Route usage:
 
 import hashlib
 import hmac
+import logging
+import os
 import secrets
 import sqlite3
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -21,14 +24,29 @@ from fastapi import Depends, Request
 from argus.api.errors import ApiError
 from argus.cases import is_member
 from argus.db import Database, audit, now_utc, ts
+from argus.settings import Settings
 
 ROLES = frozenset({"admin", "analyst", "alert_reviewer", "approver"})
+
+
+class RoleConflict(ValueError):
+    """Roles that must stay with different people (D-013)."""
+
+
+def check_roles(roles: set[str] | frozenset[str]) -> None:
+    """D-013: an approver holds no other role (no self-approval); admin and analyst are not combined."""
+    if not roles or not set(roles) <= ROLES:
+        raise ValueError("unknown role")
+    if ("approver" in roles and len(roles) > 1) or {"admin", "analyst"} <= set(roles):
+        raise RoleConflict("role combination not allowed")
 SESSION_COOKIE = "argus_session"
-_SCRYPT = {"n": 2**14, "r": 8, "p": 1}
+# OWASP's scrypt option N=2^14, r=8, p=5: about 16 MiB per hash (n=2^17 would need 128 MiB each). Stored hashes
+# carry their own parameters, so older p=1 hashes still verify.
+_SCRYPT = {"n": 2**14, "r": 8, "p": 5}
 
 # Case-bound object kinds: table holding the object and its case_id column.
 SCOPED_TABLES = {"job": "jobs", "evidence": "retained_evidence", "export": "exports", "finding": "findings",
-                 "case": "cases", "scope": "scopes"}
+                 "case": "cases", "scope": "scopes", "selection": "selections"}
 
 
 # Passwords -------------------------------------------------------------------------------------------------
@@ -52,8 +70,7 @@ _DUMMY_HASH = hash_password(secrets.token_hex(8))  # equalizes timing for unknow
 
 def create_user(conn: sqlite3.Connection, username: str, password: str, roles: set[str] | frozenset[str],
                 now: datetime | None = None) -> str:
-    if not roles or not set(roles) <= ROLES:
-        raise ValueError("unknown role")
+    check_roles(roles)
     user_id = f"user-{uuid.uuid4().hex}"
     conn.execute("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)",
                  (user_id, username, hash_password(password), ts(now or now_utc())))
@@ -65,6 +82,73 @@ def authenticate(conn: sqlite3.Connection, username: str, password: str) -> str 
     row = conn.execute("SELECT id, password_hash FROM users WHERE username = ?", (username,)).fetchone()
     ok = verify_password(password, row["password_hash"] if row else _DUMMY_HASH)
     return row["id"] if row and ok else None
+
+
+# Login throttling -----------------------------------------------------------------------------------------
+
+def _throttle_keys(username: str, client: str | None) -> tuple[tuple[str, str], ...]:
+    """(kind, stored key) pairs. Keys are hashed: a typed username can be a mistyped password."""
+    return tuple((kind, hashlib.sha256(f"{kind}:{value}".encode()).hexdigest())
+                 for kind, value in (("user", username), ("client", client or "unknown")))
+
+
+def login_wait(conn: sqlite3.Connection, username: str, client: str | None, now: datetime | None = None) -> float:
+    """Seconds until a login for this username from this client may be attempted; 0 when not locked."""
+    now = now or now_utc()
+    keys = [k for _, k in _throttle_keys(username, client)]
+    row = conn.execute("SELECT max(locked_until) FROM login_throttle WHERE key IN (?, ?) AND locked_until > ? "
+                       "AND expires_at > ?", (*keys, ts(now), ts(now))).fetchone()
+    return (datetime.fromisoformat(row[0]) - now).total_seconds() if row[0] else 0.0
+
+
+def record_login_failure(conn: sqlite3.Connection, username: str, client: str | None, settings: Settings,
+                         now: datetime | None = None) -> None:
+    """Count one failure on both keys; at the limit lock for login_lockout_seconds, doubling per further failure."""
+    now = now or now_utc()
+    limits = {"user": settings.login_max_failures_user, "client": settings.login_max_failures_client}
+    for kind, key in _throttle_keys(username, client):
+        row = conn.execute("SELECT failures FROM login_throttle WHERE key = ? AND expires_at > ?",
+                           (key, ts(now))).fetchone()
+        failures = (row[0] if row else 0) + 1
+        over = failures - limits[kind]
+        lock = None if over < 0 else min(settings.login_lockout_seconds * 2 ** min(over, 64),
+                                         settings.login_lockout_max_seconds)
+        locked_until = now + timedelta(seconds=lock) if lock is not None else None
+        expires = (locked_until or now) + timedelta(seconds=settings.login_lockout_max_seconds)
+        conn.execute("INSERT INTO login_throttle (key, failures, locked_until, expires_at) VALUES (?, ?, ?, ?) "
+                     "ON CONFLICT (key) DO UPDATE SET failures = excluded.failures, "
+                     "locked_until = excluded.locked_until, expires_at = excluded.expires_at",
+                     (key, failures, ts(locked_until) if locked_until else None, ts(expires)))
+
+
+def clear_login_failures(conn: sqlite3.Connection, username: str) -> None:
+    """After a successful login. The client counter stays: one valid account must not reset a password spray."""
+    conn.execute("DELETE FROM login_throttle WHERE key = ?", (_throttle_keys(username, None)[0][1],))
+
+
+# First-run setup token ------------------------------------------------------------------------------------
+
+def setup_token_path(settings: Settings) -> Path:
+    return settings.state_dir / "setup-token"
+
+
+def issue_setup_token(settings: Settings) -> None:
+    """Write a fresh one-time setup token (0600) for the operator to read on the server; log only its path."""
+    path = setup_token_path(settings)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        os.fchmod(f.fileno(), 0o600)  # an existing file keeps its mode under O_CREAT
+        f.write(secrets.token_urlsafe(32) + "\n")
+    logging.getLogger("argus.setup").warning("first-run setup token written to %s", path)
+
+
+def setup_token_matches(settings: Settings, given: str) -> bool:
+    try:
+        expected = setup_token_path(settings).read_text(encoding="ascii").strip()
+    except OSError:
+        return False
+    return bool(expected) and hmac.compare_digest(expected.encode(), given.encode())
 
 
 def is_configured(conn: sqlite3.Connection) -> bool:

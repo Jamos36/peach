@@ -33,8 +33,12 @@ password file, plus these `options`. Every option is required unless marked opti
 | `host`, `port`, `database`, `user` | Connection target. The user must be a read-only login. |
 | `connect_timeout_seconds` | Login timeout (at most 300) |
 | `statement_timeout_seconds` | Per-statement limit (at most 3600) |
-| `sslmode` | PostgreSQL only (optional). Defaults to `prefer`. Set `verify-full` at a site. |
-| `odbc_driver`, `encrypt` | SQL Server only. The name of the installed ODBC driver, and whether to encrypt (default yes). |
+| `sslmode` | PostgreSQL only (optional). Defaults to `verify-full`; `verify-ca` is also accepted. Weaker modes (`require`, `prefer`, `allow`, `disable`) are refused with `tls_required` unless the host is in `ARGUS_EGRESS_HTTP_ALLOWLIST` (the explicit plaintext exception), where an unset mode means `prefer`. |
+| `ca_file` | Optional CA bundle (PEM path) for the server certificate, PostgreSQL (`sslrootcert`) and MySQL. Defaults to `ARGUS_CA_BUNDLE`; with neither, the driver's default trust store is used. |
+| `odbc_driver`, `encrypt` | SQL Server only. The name of the installed ODBC driver, and whether to encrypt (default yes; `false` needs the plaintext exception). |
+
+MySQL connections always use TLS with certificate and host name verification (CA from `ca_file` or
+`ARGUS_CA_BUNDLE`), unless the host is in `ARGUS_EGRESS_HTTP_ALLOWLIST`, which connects without TLS.
 
 ## Approved view (`ApprovedView`)
 
@@ -81,8 +85,10 @@ result therefore does not depend on dialect date functions or the session time z
 `max_queries_per_source` stops the run early, the remaining buckets are reported as `None` (unknown) and coverage
 is `truncated`.
 
-The cursor holds the last row's raw timestamp and tiebreaker. It is tied to the request scope and the view
-version, and stays valid across rows that share a timestamp. Evidence lookup never widens scope: a key outside
+The cursor holds the last row's raw timestamp, tiebreaker and rows emitted so far. It is tied to the request scope
+and the view version, signed with the deployment cursor key (`<state_dir>/cursor.key`) so the row count cannot be
+reset to escape a budget (an edited cursor is `cursor_invalid`), and stays valid across rows that share a
+timestamp. Evidence lookup never widens scope: a key outside
 the requested subjects or interval returns `not_found`.
 
 ## Mapping a site UAM view

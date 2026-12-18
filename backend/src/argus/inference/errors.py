@@ -71,3 +71,44 @@ class ModelCallFailed(InferenceError):
     def __init__(self, code: str | None = None, message: str | None = None, *, fallback_eligible: bool = False):
         super().__init__(code, message)
         self.fallback_eligible = fallback_eligible
+
+
+class InferenceBusy(InferenceError):
+    code = "inference_busy"
+    message = "the concurrent model session limit is reached; try again later"
+
+
+class ScopeExpansionRefused(InferenceError):
+    """The model kept asking for evidence outside the frozen scope. Every attempt was refused and recorded."""
+
+    code = "scope_expansion_refused"
+    message = "the model repeatedly requested evidence outside the approved scope; the session was stopped"
+    violations: tuple = ()  # the recorded ScopeViolations (tool and code only), set by the session
+
+
+class InferenceQueueFull(InferenceError):
+    """Background call refused: the provider's bounded background queue is full."""
+
+    code = "inference_queue_full"
+    message = "the background inference queue for this model route is full; the call was not queued"
+
+
+class InferenceLimitsUnset(InferenceError):
+    """Background call refused: the provider has no site concurrency and queue limits (no default policy)."""
+
+    code = "inference_limits_unset"
+    message = "background inference needs the provider's max_concurrent and max_queued to be configured"
+
+
+class InferenceBudgetExhausted(InferenceError):
+    """The job's inference budget (tokens or model requests) is spent. Spent budget is durable across resumes."""
+
+    code = "inference_budget_exhausted"
+    message = "the job's inference budget is spent"
+
+
+class InferenceCancelled(InferenceError):
+    """The call was cancelled (job cancel, worker stop or an explicit interactive cancel) while queued or running."""
+
+    code = "inference_cancelled"
+    message = "the inference call was cancelled"

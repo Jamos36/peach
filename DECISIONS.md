@@ -17,6 +17,7 @@ Each entry: ID, status (`adopted`, `default-pending-site`, `site-decision`), dec
 | D-009 | Developer tools (Superpowers, Ponytail, Impeccable, Claude-Mem) are vendored under `.claude/`, excluded via `.dockerignore`, never runtime dependencies. | Roadmap team rules. |
 | D-010 | Agents are named per role (Argus-Lead, Forge, Keel, Sentinel, Tributary, Gauss, Delphi, Watchman, Lumen, Tachyon). They are AI agents; human sign-off owners remain a site decision. | No named human owners were supplied. |
 | D-011 | Tasks whose acceptance requires a real authorized source, internal model route, target Docker host or owner approval are recorded as `site_pending` with local evidence, never `done`. | No private integration verified from local checks. |
+| D-013 | Role combinations on user creation: `approver` holds no other role, and `admin` is not combined with `analyst`; `alert_reviewer` may be combined with `analyst` or `admin`. Enforced in `create_user` (API answers 422 `role_conflict`). Accounts created before this rule keep their roles; scope approval still refuses self-approval. | Roadmap: keep administration, investigation and approval permissions distinct (security review L-7) without forcing a third account on 1-5 analyst teams for alert review. |
 
 ## Defaults pending site validation
 

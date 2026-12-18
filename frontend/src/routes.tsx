@@ -13,6 +13,7 @@ import { Overview } from "./pages/Overview";
 import { Records } from "./pages/Records";
 import { Retention } from "./pages/Retention";
 import { Secrets } from "./pages/Secrets";
+import { SelectionDetail, SelectionsList } from "./pages/Selections";
 import { SetupStatus } from "./pages/Setup";
 import { SourceDetail, Sources } from "./pages/Sources";
 import { Unavailable } from "./pages/Unavailable";
@@ -43,6 +44,8 @@ export const ROUTES: RouteDef[] = [
   { path: "/investigations", module: "core", label: "Investigations", icon: "investigations", nav: "work", element: <InvestigationsList /> },
   { path: "/investigations/new", module: "core", label: "New Investigation", icon: "plus", element: <NewInvestigation /> },
   { path: "/investigations/:jobId", module: "core", label: "Investigation", icon: "investigations", element: <InvestigationDetail /> },
+  { path: "/selections", module: "core", label: "Selections", icon: "cases", nav: "work", element: <SelectionsList /> },
+  { path: "/selections/:selectionId", module: "core", label: "Selection", icon: "cases", element: <SelectionDetail /> },
   { path: "/findings", module: "core", label: "Findings", icon: "findings", nav: "work", element: records("findings") },
   { path: "/alerts", module: "alerts", label: "Alerts", icon: "alerts", nav: "work", element: records("alerts") },
   { path: "/cases", module: "core", label: "Cases", icon: "cases", nav: "work", element: records("cases") },

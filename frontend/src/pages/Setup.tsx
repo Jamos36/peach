@@ -4,9 +4,11 @@ import { api, describeError } from "../api/client";
 import { ErrorText, Page } from "../components/ui";
 
 const MIN_PASSWORD = 12; // backend NewPassword min_length
+const TOKEN_COMMAND = "docker compose exec argus cat /var/argus/state/setup-token";
 
 /** Shown while the server answers `setup_required`: create the first administrator from the server host. */
 export function SetupRequired({ onDone }: { onDone: () => void }) {
+  const [token, setToken] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -22,7 +24,7 @@ export function SetupRequired({ onDone }: { onDone: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      setCreated((await api.setupAdmin(username, password)).username);
+      setCreated((await api.setupAdmin(username, password, token.trim())).username);
     } catch (err) {
       const d = describeError(err);
       if (d.code === "already_configured") return onDone();
@@ -67,6 +69,16 @@ export function SetupRequired({ onDone }: { onDone: () => void }) {
           <form className="form narrow" onSubmit={submit}>
             <h2>Create the first administrator</h2>
             <p className="muted">Works only from a browser on the server host.</p>
+            <div className="field">
+              <label htmlFor="setup-token">Setup token</label>
+              <input id="setup-token" autoComplete="off" spellCheck={false} required maxLength={200}
+                     aria-describedby="setup-token-hint" value={token} onChange={(e) => setToken(e.target.value)} />
+              <span id="setup-token-hint" className="hint">
+                The server writes a one-time token when it starts without an administrator. Read it on the server
+                with <code>{TOKEN_COMMAND}</code> (or from <code>setup-token</code> in the state directory). It is
+                deleted once the administrator exists; restarting the server writes a new one.
+              </span>
+            </div>
             <div className="field">
               <label htmlFor="setup-user">Username</label>
               <input id="setup-user" autoComplete="username" required pattern="[A-Za-z0-9_.\-]+" maxLength={64}

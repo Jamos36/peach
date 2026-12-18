@@ -485,12 +485,12 @@ class RestAdapter:
         return Notice(code=e.code, message="source request failed; no partial page was produced")
 
     def _encode_cursor(self, request: SourceRequest, pos: object, emitted: int) -> str:
-        return encode_cursor(request, {"v": self._tag, "n": emitted, "pos": pos})
+        return encode_cursor(self.settings, request, {"v": self._tag, "n": emitted, "pos": pos})
 
     def _decode_cursor(self, request: SourceRequest) -> tuple[object, int]:
         if request.cursor is None:
             return None, 0
-        state = decode_cursor(request, request.cursor)
+        state = decode_cursor(self.settings, request, request.cursor)
         n, pos = state.get("n"), state.get("pos")
         ok_pos = pos is None or (
             isinstance(pos, int) and not isinstance(pos, bool)

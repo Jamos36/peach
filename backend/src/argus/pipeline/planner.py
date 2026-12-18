@@ -234,6 +234,7 @@ class _Source:
     failed: int = 0
     incomplete: int = 0
     _more_pages: bool = True
+    quota_bytes: int | None = None  # per-job scratch quota (caps DuckDB temp files)
 
     def __post_init__(self) -> None:
         self.caps = self.binding.adapter.capabilities()
@@ -405,8 +406,8 @@ class _Source:
         hooks = PageHooks(before_page=self._before_page, after_page=self._after_page,
                           on_error=lambda e: is_backoff(e) and self.throttle.signal())
         scan = scan_window(self.ctx, b, w, f"s{self.index}w{n}", self.batch_rows, self.memory_bytes, budget,
-                           hooks, snapshot=label, plan_reason=pw.reason)
-        write_window(self.ctx, w, scan.subject_days, scan.action_days)
+                           hooks, snapshot=label, plan_reason=pw.reason, quota_bytes=self.quota_bytes)
+        write_window(self.ctx, w, scan.subject_days, scan.action_days, scan.process_days)
         if scan.failed:
             self.failed += 1
             return
@@ -464,7 +465,8 @@ def run(ctx: JobContext, settings: Settings, binder: Binder = unbound, *,
     sources = []
     for i, src in enumerate(ctx.plan.source_ids):
         binding = binder(ctx, src)
-        s = _Source(ctx, i, src, binding, Throttle(binding.throttle, clock, sleep), batch_rows, memory_bytes)
+        s = _Source(ctx, i, src, binding, Throttle(binding.throttle, clock, sleep), batch_rows, memory_bytes,
+                    quota_bytes=settings.scratch_quota_bytes)
         s.prepare()
         sources.append(s)
     if not any(s.exhausted for s in sources):  # every window is planned: the total is measured

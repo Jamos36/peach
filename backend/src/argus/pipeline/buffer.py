@@ -4,7 +4,9 @@ Memory accounting is `DataFrame.estimated_size()` of buffered frames (Arrow buff
 is never added if it would take the buffer over the limit: the buffer is spilled first, so the in-memory frame
 bytes stay within `memory_bytes`. A single batch larger than the limit pauses the job (`memory_limit`; lower the
 batch rows). DuckDB runs with `memory_limit` set to the same bytes, one thread and its temp directory inside the
-spill directory; if it cannot aggregate within that limit the job pauses (`memory_limit`). Every spill write is
+spill directory, capped (`max_temp_directory_size`) at the job's remaining scratch quota when one is given; if it
+cannot aggregate within the memory limit the job pauses (`memory_limit`), past the temp cap it stops with
+ScratchQuotaExceeded. Every spill write is
 followed by the worker's scratch quota check (ScratchQuotaExceeded pauses the job).
 
 Process RSS is not used as a guard: `resource.getrusage` reports the peak, which never decreases, so it cannot
@@ -17,7 +19,7 @@ from pathlib import Path
 import duckdb
 import polars as pl
 
-from argus.worker import JobPaused
+from argus.worker import JobPaused, ScratchQuotaExceeded
 
 from .schema import EVENT_SCHEMA
 
@@ -27,8 +29,11 @@ ACTION_COUNTS = {"subject_ref": pl.String(), "action": pl.String(), "events": pl
 
 
 class WindowBuffer:
-    def __init__(self, spill_dir: Path, memory_bytes: int, check_scratch: Callable[[], object]):
+    def __init__(self, spill_dir: Path, memory_bytes: int, check_scratch: Callable[[], object],
+                 quota_bytes: int | None = None):
+        """`check_scratch` returns the job's measured scratch bytes; `quota_bytes` is the per-job scratch quota."""
         self.spill_dir, self.memory_bytes, self.check_scratch = spill_dir, memory_bytes, check_scratch
+        self.quota_bytes = quota_bytes
         self.frames: list[pl.DataFrame] = []
         self.buffered = 0
         self.parts: list[Path] = []
@@ -69,10 +74,14 @@ class WindowBuffer:
 
     def _duckdb(self) -> tuple[pl.DataFrame, pl.DataFrame]:
         self.spill()
+        # DuckDB's temp files must fit in what is left of the job's scratch quota, not only be measured afterwards.
+        remaining = None if self.quota_bytes is None else max(0, self.quota_bytes - int(self.check_scratch() or 0))
         db = self.spill_dir / "spill.duckdb"
         con = duckdb.connect(str(db))
         try:
             con.execute(f"SET memory_limit = '{int(self.memory_bytes)}B'")
+            if remaining is not None:
+                con.execute(f"SET max_temp_directory_size = '{remaining}B'")
             con.execute("SET threads = 1")
             con.execute("SET temp_directory = ?", [str(self.spill_dir / "duckdb_tmp")])
             parts = [[str(p) for p in self.parts]]
@@ -81,6 +90,8 @@ class WindowBuffer:
             actions = con.execute("SELECT subject_ref, action, count(*) FROM read_parquet(?) GROUP BY 1, 2",
                                   parts).fetchall()
         except duckdb.OutOfMemoryException as e:
+            if "max_temp_directory_size" in str(e) and self.quota_bytes is not None:
+                raise ScratchQuotaExceeded(self.quota_bytes, self.quota_bytes, "job") from e
             raise JobPaused("memory_limit") from e
         finally:
             con.close()

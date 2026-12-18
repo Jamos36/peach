@@ -4,7 +4,7 @@ Factory convention (used by connection tests, read-only estimates, the run binde
 every package exposes
 
     from_source_config(cfg: SourceConfig, settings: Settings, *, run_id: str | None = None,
-                       stage: bool = False) -> SourceAdapter
+                       stage: bool = False, quota_check: Callable[[], object] | None = None) -> SourceAdapter
 
 Non-secret connection settings come from `cfg.options`; credentials from `settings.read_secret(cfg.secret_ref)`.
 Approved artifacts (field mapping, search template, view or connector definition) are *configuration
@@ -13,14 +13,16 @@ places after approval (see `common.load_definition`). The file must carry `appro
 adapters refuse unapproved definitions. Per kind it holds:
 
     file_export  {"format": FileFormat, "mapping": FieldMapping, "bounds": ImportBounds}; options.path is the
-                 absolute operator path of the designated export
+                 absolute operator path of the designated export; it must resolve (symlinks followed) to a
+                 regular file inside settings.import_dir (ARGUS_IMPORT_DIR; unset: file exports are refused)
     elastic      {"mapping": FieldMapping}
     splunk       {"mapping": FieldMapping, "search": SearchTemplate}
     sql          ApprovedView
     rest         RestConnector
 
-`run_id` and `stage` matter to file_export only (other kinds ignore them): `stage=True` copies the export into
-that run's scratch directory (worker runs); otherwise the designated file is read in place, read-only (connection
+`run_id`, `stage` and `quota_check` matter to file_export only (other kinds ignore them): `stage=True` copies the
+export into that run's scratch directory (worker runs), calling `quota_check` (the job's scratch quota check) after
+every written chunk; otherwise the designated file is read in place, read-only (connection
 tests, estimates, event browsing).
 
 Source identity: `cfg.options["subject_identity"]` is required by the run binder and is either "direct" (the

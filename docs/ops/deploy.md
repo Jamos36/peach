@@ -49,7 +49,8 @@ on the site.
 | `/var/argus/config` | `config/` | read-only | Site configuration. No production defaults ship in the image. |
 | `/var/argus/secrets` | `secrets/` (dir 0750, files 0440, group 10001) | read-only | One file per secret, referenced by name. |
 | `/var/argus/findings` | `findings/` | read-write, uid 10001 | Analyst-selected findings and exports. Back up. |
-| `/var/argus/state` | `state/` | read-write, uid 10001 | SQLite durable state (`argus.sqlite3`). Back up together with `findings/`. |
+| `/var/argus/state` | `state/` | read-write, uid 10001 | SQLite durable state (`argus.sqlite3`) and the resume-cursor signing key (`cursor.key`, 0600, created on first use; replacing it invalidates open cursors). Back up together with `findings/`. |
+| `ARGUS_IMPORT_DIR` (site choice, e.g. `/var/argus/imports`) | e.g. `imports/` | read-only | Designated file exports. A `file_export` source path must resolve (symlinks followed) to a regular file inside this directory; while unset, file export sources are refused (`import_dir_unset`). |
 | `/var/argus/scratch` | none (tmpfs, `size=$ARGUS_SCRATCH_SIZE`) | read-write, uid 10001 | Per-job spill; deleted after each job. Never backed up. |
 | `/tmp` | none (tmpfs 64m) | read-write | Python temp files. The root filesystem is read-only. |
 
@@ -80,12 +81,29 @@ docker compose ps                    # STATUS shows (healthy) once /api/v1/healt
 ```
 
 The port binds to `127.0.0.1:8000` by default; set `ARGUS_BIND` to an intranet address (behind the site's
-TLS reverse proxy) to serve analysts. First admin: setup accepts only loopback clients, so create it from
-inside the container:
+TLS reverse proxy) to serve analysts. First admin: setup accepts only loopback clients that present the
+one-time setup token. While no admin exists, every start writes a fresh token to
+`/var/argus/state/setup-token` (mode 0600; the log names the path, never the value) and setup deletes it once
+the admin exists. Read it with
 
 ```bash
-docker compose exec argus python -c "import json, urllib.request as u; print(u.build_opener(u.ProxyHandler({})).open(u.Request('http://127.0.0.1:8000/api/v1/setup/admin', data=json.dumps({'username': input('user: '), 'password': __import__('getpass').getpass()}).encode(), headers={'Content-Type': 'application/json'})).status)"
+docker compose exec argus cat /var/argus/state/setup-token
 ```
+
+and create the admin from inside the container (the script reads the token file itself):
+
+```bash
+docker compose exec argus python -c "import json, urllib.request as u; print(u.build_opener(u.ProxyHandler({})).open(u.Request('http://127.0.0.1:8000/api/v1/setup/admin', data=json.dumps({'username': input('user: '), 'password': __import__('getpass').getpass(), 'setup_token': open('/var/argus/state/setup-token').read().strip()}).encode(), headers={'Content-Type': 'application/json'})).status)"
+```
+
+The setup page in a browser on the server host asks for the same token. A wrong or missing token is refused
+with `setup_token_invalid`.
+
+Sign-in is throttled: after `ARGUS_LOGIN_MAX_FAILURES_USER` (5) failures for one username or
+`ARGUS_LOGIN_MAX_FAILURES_CLIENT` (20) from one client address, logins answer 429 `login_throttled` with
+`Retry-After`, starting at 1 s and doubling up to 15 min. These are engineering safety values, not site policy.
+Behind the reverse proxy every client has the proxy's address unless uvicorn trusts its forwarded headers
+(`FORWARDED_ALLOW_IPS=<proxy address>`); otherwise the per-client limit applies to all users together.
 
 Equivalent without compose (e.g. for checks): `docker run -d --name argus --read-only --cap-drop ALL
 --security-opt no-new-privileges --network none --tmpfs /tmp:size=64m --tmpfs
@@ -97,7 +115,8 @@ argus:0.1.0`.
 
 Three layers, all deny by default:
 1. Application: every adapter and model client goes through the `ARGUS_EGRESS_ALLOWLIST` (empty = deny all).
-   List exact internal hosts there (JSON list).
+   List exact internal hosts there (JSON list), optionally with a port (`"search.corp.internal:9200"`); an entry
+   without a port allows any port on that host. TLS trusts `ARGUS_CA_BUNDLE` (the internal CA) when set.
 2. Container network: the compose bridge `argus0` has NAT disabled, so container traffic cannot reach any
    network beyond the host by default, while published ports keep working. (`internal: true` is not used:
    Docker does not publish ports for containers attached only to an internal network.)

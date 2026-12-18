@@ -155,3 +155,24 @@ def test_admin_creates_users_with_roles(world):
     bad = c.post("/api/v1/admin/users", json={**body, "username": "user-e", "roles": ["root"]},
                  headers=world["h"]["admin"])
     assert bad.status_code == 422
+
+
+@pytest.mark.parametrize("roles", [["approver", "analyst"], ["approver", "admin"], ["approver", "alert_reviewer"],
+                                   ["admin", "analyst"]])
+def test_conflicting_role_combinations_are_refused(world, roles):
+    """D-013: approver stands alone (no self-approval); admin and analyst stay separate."""
+    c = world["client"]
+    r = c.post("/api/v1/admin/users", json={"username": "user-x", "password": PW, "roles": roles},
+               headers=world["h"]["admin"])
+    assert r.status_code == 422 and r.json()["code"] == "role_conflict"
+    with world["app"].state.db.transaction() as conn:
+        assert conn.execute("SELECT 1 FROM users WHERE username = 'user-x'").fetchone() is None
+        with pytest.raises(ValueError):
+            create_user(conn, "user-y", PW, set(roles))
+
+
+@pytest.mark.parametrize("roles", [["analyst", "alert_reviewer"], ["admin", "alert_reviewer"]])
+def test_compatible_role_combinations_are_allowed(world, roles):
+    r = world["client"].post("/api/v1/admin/users", json={"username": "user-x", "password": PW, "roles": roles},
+                             headers=world["h"]["admin"])
+    assert r.status_code == 201 and r.json()["roles"] == sorted(roles)

@@ -288,3 +288,7 @@ fieldset.field legend { font-weight: 600; font-size: var(--fs-sm); padding: 0; m
 .tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .events-toolbar { margin-bottom: 6px; }
 .events-toolbar label { font-size: var(--fs-sm); color: var(--muted); }
+
+/* Selections (05B): subject mode switch. */
+.mode-switch { display: flex; flex-wrap: wrap; gap: 8px 20px; border: 0; padding: 0; margin: 0 0 16px; }
+.mode-switch legend { font-weight: 600; margin-bottom: 6px; }

@@ -6,6 +6,7 @@ libodbc) disables only its dialect.
 
 import importlib
 import re
+import ssl
 from collections.abc import Callable
 from dataclasses import dataclass
 from types import ModuleType
@@ -30,9 +31,18 @@ class SqlOptions(Contract):
     user: str = Field(min_length=1)
     connect_timeout_seconds: PositiveInt = Field(le=300)
     statement_timeout_seconds: PositiveInt = Field(le=3600)
-    sslmode: str | None = None  # postgres only, e.g. "verify-full"
+    # postgres only; unset: verify-full. Anything weaker than verify-ca needs the plaintext exception.
+    sslmode: Literal["disable", "allow", "prefer", "require", "verify-ca", "verify-full"] | None = None
+    ca_file: str | None = None  # CA bundle for postgres/mysql server certificates; default settings.ca_bundle
     odbc_driver: str | None = Field(default=None, pattern=r"^[A-Za-z0-9 ._-]+$")  # mssql only
     encrypt: bool = True  # mssql only
+
+
+VERIFIED_SSLMODES = frozenset({"verify-ca", "verify-full"})
+
+
+class TlsRequired(ValueError):
+    """Connection settings would not verify the server over TLS and the host has no plaintext exception."""
 
 
 def ident(name: str) -> str:
@@ -50,7 +60,7 @@ class Dialect:
     placeholder: str  # DB-API paramstyle marker for positional parameters
     fetch_first: bool  # True: OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY; False: LIMIT ?
     begin: str | None  # statement opening each read-only unit of work, if the driver needs one
-    _connect: Callable[[ModuleType, SqlOptions, str], Any]
+    _connect: Callable[[ModuleType, SqlOptions, str, str | None, bool], Any]
 
     def quote(self, dotted: str) -> str:
         """Quote a validated identifier; "schema.view" is quoted per part."""
@@ -70,13 +80,20 @@ class Dialect:
         except (ImportError, OSError) as e:
             return f"{self.name} driver {self.driver} unavailable: {type(e).__name__}: {e}"
 
-    def connect(self, driver: ModuleType, opts: SqlOptions, password: str) -> Any:
-        """A connection whose transactions are read-only and whose statements time out."""
-        return self._connect(driver, opts, password)
+    def connect(self, driver: ModuleType, opts: SqlOptions, password: str, *, ca_file: str | None = None,
+                plaintext_ok: bool = False) -> Any:
+        """A connection whose transactions are read-only and whose statements time out. TLS with server
+        verification (CA `ca_file`, else the driver default) unless `plaintext_ok` (host in
+        egress_http_allowlist); otherwise TlsRequired."""
+        return self._connect(driver, opts, password, ca_file, plaintext_ok)
 
 
-def _postgres(psycopg: ModuleType, o: SqlOptions, password: str) -> Any:
+def _postgres(psycopg: ModuleType, o: SqlOptions, password: str, ca_file: str | None, plaintext_ok: bool) -> Any:
     ms = o.statement_timeout_seconds * 1000
+    sslmode = o.sslmode or ("prefer" if plaintext_ok else "verify-full")
+    if sslmode not in VERIFIED_SSLMODES and not plaintext_ok:
+        raise TlsRequired("sslmode must be verify-full or verify-ca for a host without a plaintext exception")
+    tls = {"sslrootcert": ca_file} if ca_file and sslmode in VERIFIED_SSLMODES else {}
     conn = psycopg.connect(
         host=o.host,
         port=o.port,
@@ -84,7 +101,8 @@ def _postgres(psycopg: ModuleType, o: SqlOptions, password: str) -> Any:
         user=o.user,
         password=password,
         connect_timeout=o.connect_timeout_seconds,
-        sslmode=o.sslmode or "prefer",
+        sslmode=sslmode,
+        **tls,
         options=f"-c default_transaction_read_only=on -c statement_timeout={ms} -c TimeZone=UTC",
         autocommit=False,
     )
@@ -92,7 +110,9 @@ def _postgres(psycopg: ModuleType, o: SqlOptions, password: str) -> Any:
     return conn
 
 
-def _mysql(pymysql: ModuleType, o: SqlOptions, password: str) -> Any:
+def _mysql(pymysql: ModuleType, o: SqlOptions, password: str, ca_file: str | None, plaintext_ok: bool) -> Any:
+    # A context, not pymysql's ssl dict: with no "ca" key the dict form silently skips verification.
+    tls = {} if plaintext_ok else {"ssl": ssl.create_default_context(cafile=ca_file)}
     conn = pymysql.connect(
         host=o.host,
         port=o.port,
@@ -102,6 +122,7 @@ def _mysql(pymysql: ModuleType, o: SqlOptions, password: str) -> Any:
         connect_timeout=o.connect_timeout_seconds,
         read_timeout=o.statement_timeout_seconds,
         autocommit=False,
+        **tls,
     )
     with conn.cursor() as cur:
         cur.execute("SET SESSION TRANSACTION READ ONLY")
@@ -114,7 +135,9 @@ def _odbc_value(v: str) -> str:
     return "{" + v.replace("}", "}}") + "}"
 
 
-def _mssql(pyodbc: ModuleType, o: SqlOptions, password: str) -> Any:
+def _mssql(pyodbc: ModuleType, o: SqlOptions, password: str, ca_file: str | None, plaintext_ok: bool) -> Any:
+    if not (o.encrypt or plaintext_ok):
+        raise TlsRequired("encrypt must be true for a host without a plaintext exception")
     if not o.odbc_driver:
         raise ValueError("mssql needs options.odbc_driver (installed ODBC driver name)")
     conn_str = ";".join(

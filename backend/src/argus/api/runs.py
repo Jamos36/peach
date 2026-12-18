@@ -41,7 +41,14 @@ from argus.contracts import (
     UtcDatetime,
 )
 from argus.db import SourceConfig, audit, list_sources
-from argus.jobs import IdempotencyConflict, Investigation, create_job, set_state, to_investigation
+from argus.jobs import (
+    IdempotencyConflict,
+    Investigation,
+    create_job,
+    server_run_id,
+    set_state,
+    to_investigation,
+)
 from argus.jobs.binding import (
     RUN_FIELDS,
     SourceUnavailable,
@@ -300,6 +307,23 @@ def _budget_notices(b: Budgets, rows: int | None, transfer: int | None) -> tuple
 
 # Launch ----------------------------------------------------------------------------------------------------
 
+# Optional analysis modules frozen into a plan whenever they are available at launch.
+ANALYSIS_MODULES = ("analytics", "discovery")
+
+
+def launch_modules(conn: sqlite3.Connection, request: Request, user_id: str, idempotency_key: str
+                   ) -> tuple[str, ...]:
+    """Modules frozen into a new plan: core, plus each analysis module available now. A repeated launch
+    key keeps the modules recorded in its job, so a later module status change cannot turn a replay into a
+    conflict."""
+    existing = conn.execute("SELECT plan_json FROM jobs WHERE created_by = ? AND idempotency_key = ?",
+                            (user_id, idempotency_key)).fetchone()
+    if existing:
+        return RunPlan.model_validate_json(existing["plan_json"]).modules
+    states = request.app.state.registry.states
+    return ("core", *(m for m in ANALYSIS_MODULES if m in states and states[m].status.value == "available"))
+
+
 @router.post("/investigations/launch", status_code=201)
 def launch(body: SingleSourceDraft, request: Request, response: Response, conn: Conn, who: Writer,
            idempotency_key: Annotated[str | None, Header(max_length=200)] = None) -> Investigation:
@@ -310,10 +334,11 @@ def launch(body: SingleSourceDraft, request: Request, response: Response, conn: 
         raise ApiError(400, "idempotency_key_required", "Idempotency-Key header is required")
     _gate_draft(conn, who, body, "job.create")
     _source(conn, request, body.source_id)
-    run_id = "run-" + hashlib.sha256(f"{who.user_id}|{idempotency_key}".encode()).hexdigest()[:32]
+    run_id = server_run_id(who.user_id, idempotency_key)
     plan = RunPlan(run_id=run_id, purpose=body.reason, actor=who.username, scope_ref=body.scope_id,
                    subject_ids=(body.subject_id,), interval=body.interval, source_ids=(body.source_id,),
-                   modules=("core",), analysis_mode="survey", budgets=body.budgets, test=body.test)
+                   modules=launch_modules(conn, request, who.user_id, idempotency_key), analysis_mode="survey",
+                   budgets=body.budgets, test=body.test)
     try:
         row, created = create_job(conn, body.case_id, plan, who.user_id, idempotency_key, kind=KIND)
     except IdempotencyConflict:

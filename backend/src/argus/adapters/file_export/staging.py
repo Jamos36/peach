@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,8 +48,11 @@ def _sha256(path: Path) -> str:
 
 
 def stage_file(
-    original: Path, *, settings: Settings, run_id: str, source_id: str, bounds: ImportBounds
+    original: Path, *, settings: Settings, run_id: str, source_id: str, bounds: ImportBounds,
+    quota_check: Callable[[], object] | None = None,
 ) -> StagedFile:
+    """Copy `original` into the run's scratch. `quota_check` (e.g. JobContext.check_scratch) runs after every
+    written chunk, so the copy stops within one chunk of the scratch quota instead of after max_file_bytes."""
     for part in (run_id, source_id):
         if not _COMPONENT.match(part) or part in {".", ".."}:
             raise ValueError("run_id and source_id must be plain path components")
@@ -75,6 +79,9 @@ def stage_file(
                     raise FileRejected("file_too_large")
                 h.update(chunk)
                 dst.write(chunk)
+                if quota_check is not None:
+                    dst.flush()
+                    quota_check()
         if _sha256(staged) != h.hexdigest():
             raise FileRejected("staged_copy_mismatch")
         if _sha256(original) != h.hexdigest():

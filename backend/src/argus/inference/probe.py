@@ -10,6 +10,7 @@ import time
 
 import httpx
 from pydantic import BaseModel
+from pydantic_ai import Agent
 
 from argus.settings import Settings
 
@@ -78,8 +79,9 @@ async def probe(cfg: ModelProvider, settings: Settings, *,
         task, model_name = min(cfg.assignments.items())
         route = Route(task, cfg, model_name, "primary")
         try:  # fixed non-sensitive prompt: no data-class check applies
+            agent = Agent(output_type=_ProbeOutput, retries={"output": PROBE_LIMITS.output_retries})
             await Inference(settings, [cfg], transport=transport)._run_on_route(
-                route, _ProbeOutput, [PROBE_PROMPT], PROBE_LIMITS, "probe/1", None, None)
+                route, agent, None, [PROBE_PROMPT], PROBE_LIMITS, "probe/1", None)
         except InferenceError as exc:
             return ProbeResult(outcome="failed", code=f"structured_output_{exc.code}",
                                message="the structured-output test request failed: " + exc.message,

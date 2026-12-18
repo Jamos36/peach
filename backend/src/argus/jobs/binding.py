@@ -4,7 +4,8 @@ Shared by the read-only estimate, the worker binder and the event explorer, so a
 the same order: scope first (argus.cases.scopes.check_scope), then source configuration, module availability and
 identity mode, and only then the adapter factory. Nothing here queries a source.
 
-Adapter factories follow the argus.adapters convention: `from_source_config(cfg, settings, *, run_id, stage)`.
+Adapter factories follow the argus.adapters convention: `from_source_config(cfg, settings, *, run_id, stage,
+quota_check)` (quota_check: the job's scratch quota check, called while staging copies into scratch).
 Identity (source option `subject_identity`, required):
 - "direct": the source's subject field holds the authorized subject id itself.
 - "directory": aliases come from an identity directory (`directory()` provider) for the namespace in option
@@ -38,7 +39,7 @@ RUN_FIELDS = ("source_event_id", "tenant", "device_ref", "action", "resource", "
 
 class AdapterFactory(Protocol):
     def __call__(self, cfg: SourceConfig, settings: Settings, *, run_id: str | None = None,
-                 stage: bool = False) -> SourceAdapter: ...
+                 stage: bool = False, quota_check: Callable[[], object] | None = None) -> SourceAdapter: ...
 
 
 DirectoryProvider = Callable[[], Directory | None]
@@ -56,14 +57,14 @@ _PACKAGES = {m.id: m.package for m in MANIFESTS if m.package.startswith("argus.a
 
 
 def default_factory(cfg: SourceConfig, settings: Settings, *, run_id: str | None = None,
-                    stage: bool = False) -> SourceAdapter:
+                    stage: bool = False, quota_check: Callable[[], object] | None = None) -> SourceAdapter:
     package = _PACKAGES.get(cfg.kind)
     if package is None:
         raise SourceUnavailable("unknown_source_kind")
     factory = getattr(importlib.import_module(package), "from_source_config", None)
     if factory is None:
         raise SourceUnavailable("factory_unavailable")
-    return factory(cfg, settings, run_id=run_id, stage=stage)
+    return factory(cfg, settings, run_id=run_id, stage=stage, quota_check=quota_check)
 
 
 def subject_refs(cfg: SourceConfig, subjects: tuple[str, ...], interval: Interval,
@@ -136,7 +137,8 @@ def make_binder(settings: Settings, db: Database, factory: AdapterFactory = defa
                 raise JobFailed(e.code) from None
         try:
             refs = subject_refs(cfg, ctx.plan.subject_ids, ctx.plan.interval, directory)
-            adapter = build_adapter(factory, cfg, settings, run_id=ctx.run_id, stage=True)
+            adapter = build_adapter(factory, cfg, settings, run_id=ctx.run_id, stage=True,
+                                    quota_check=ctx.check_scratch)
         except SourceUnavailable as e:
             raise JobFailed(e.code) from None
         return SourceBinding(adapter, refs, RUN_FIELDS)

@@ -25,8 +25,13 @@ site configuration; there are no defaults.
 Two approved artifacts are also required:
 
 - **Search template** (`SearchTemplate`): id, version, approver reference and a plain base search such as
-  `index=uam sourcetype="proc"`. Pipes, subsearches (`[...]`), macros (backticks), `earliest=`/`latest=`
-  modifiers and unbalanced quotes are refused, so the template cannot widen time, add commands or write.
+  `index=uam sourcetype="proc"`. Pipes, subsearches (`[...]`), macros (backticks), backslashes,
+  parentheses, unbalanced quotes and time modifiers (`earliest`, `latest`, `_index_earliest`,
+  `_index_latest`, and the legacy `starttime(u)`, `endtime(u)`, `daysago`, `hoursago`, `minutesago`,
+  `monthsago`, `searchtimespan*`) are refused. Without backslashes every `"` opens or closes a string, and
+  without parentheses the template cannot close the group the adapter wraps it in, so neither the template
+  nor a subject value can widen scope, add commands or write. Express alternatives as separate approved
+  templates instead of `( ... OR ... )`.
 - **Field mapping** (shared `FieldMapping`): timestamp field `_time` with `iso8601` and
   `timestamps_carry_offset: true`; subject field; mapped targets. Field names must match
   `[A-Za-z_][A-Za-z0-9_.]*`.
@@ -47,7 +52,8 @@ Two approved artifacts are also required:
   finalized, `resultCount` reached `result_limit`, Splunk reported a limit or truncation message, or fewer
   rows were retrievable than `resultCount`. Only a reason code is kept; message text is never copied.
 - **Resume and expiry.** The cursor carries the search id, offset and per-subject counts, bound to the
-  request scope. After an interrupted page, resuming continues from the offset in the same job. If the job
+  request scope and signed (HMAC-SHA256, key `<state_dir>/cursor.key`); an edited or foreign cursor is
+  refused (`cursor_invalid`), and the search id is re-checked against `[A-Za-z0-9_.@-]+` before any request. After an interrupted page, resuming continues from the offset in the same job. If the job
   has expired, the stream reports `cursor_expired` with truncated coverage and does not rerun the search.
 - **Aggregation.** Same scoped search with `eval argus_bucket=floor(_time/<step>)*<step> | stats count by
   argus_bucket <subject>` (UTC buckets independent of the user's time zone). Truncation rules apply; counts

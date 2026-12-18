@@ -46,6 +46,7 @@ from argus.settings import Settings
 
 from ..common import (
     EPOCH,
+    CursorInvalid,
     FieldMapping,
     MappingNotApproved,
     RecordMapper,
@@ -63,9 +64,12 @@ ADAPTER = "splunk"
 ADAPTER_VERSION = "0.1.0"
 JOBS = "/services/search/jobs"
 _FIELD = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
-# Template must be a plain base search: no pipes, subsearches, macros or time overrides that could widen
-# scope or write.
-_UNSAFE = re.compile(r"[|`\[\]]|\b(?:earliest|latest|_index_earliest|_index_latest)\s*=", re.IGNORECASE)
+# Template must be a plain base search: no pipes, subsearches, macros, time overrides (current and legacy) that
+# could widen scope or write, and no backslash or parentheses, so `"` always toggles a string and the template
+# cannot close the parentheses the adapter wraps it in.
+_UNSAFE = re.compile(r"[|`\[\]\\()]|\b(?:earliest|latest|_index_earliest|_index_latest|(?:start|end)timeu?|"
+                     r"(?:days|hours|minutes|months)ago|searchtimespan\w*)\s*=", re.IGNORECASE)
+_SID = re.compile(r"[A-Za-z0-9_.@-]+")
 _LIMIT_MSG = re.compile(r"maxresultrows|max_count|truncat|limit|exceed", re.IGNORECASE)
 
 
@@ -83,8 +87,8 @@ class SearchTemplate(Contract):
         if self.approved and not self.approved_by:
             raise ValueError("an approved search must reference its approver")
         if _UNSAFE.search(self.search) or self.search.count('"') % 2 or "\n" in self.search:
-            raise ValueError("search template must be a plain base search without pipes, subsearches, macros "
-                             "or time modifiers")
+            raise ValueError("search template must be a plain base search without pipes, subsearches, macros, "
+                             "backslashes, parentheses or time modifiers")
         return self
 
 
@@ -224,7 +228,12 @@ class SplunkAdapter:
         first = request.cursor is None
         st = {"sid": None, "offset": 0, "emitted": 0, "counts": {}}
         if not first:
-            st = decode_cursor(request, request.cursor)
+            st = decode_cursor(self.settings, request, request.cursor)
+            # signed, but the sid lands in a URL path: re-check it as strictly as a fresh one
+            if not (isinstance(st.get("sid"), str) and _SID.fullmatch(st["sid"])
+                    and all(_count(st.get(k)) for k in ("offset", "emitted"))
+                    and isinstance(st.get("counts"), dict) and all(map(_count, st["counts"].values()))):
+                raise CursorInvalid
         limit = min(self.opts.max_results, request.budget.max_rows if request.budget.max_rows is not None
                     else self.opts.max_results)
         fields = self.mapping.source_fields(request.fields)
@@ -248,7 +257,7 @@ class SplunkAdapter:
                     await self._delete(client, st["sid"], run)
                     yield _failed(request, e, None)
                 else:
-                    yield _failed(request, e, encode_cursor(request, st) if st["sid"] else None)
+                    yield _failed(request, e, encode_cursor(self.settings, request, st) if st["sid"] else None)
                 return
             if run in self._cancelled:
                 return
@@ -265,11 +274,11 @@ class SplunkAdapter:
                         res = await self._results(client, st["sid"], st["offset"], take)
                     except SourceError as e:
                         yield _expired(request) if e.code == "not_found" else _failed(
-                            request, e, encode_cursor(request, st), datetime.now(UTC) + ttl)
+                            request, e, encode_cursor(self.settings, request, st), datetime.now(UTC) + ttl)
                         return
                     rows = res.get("results")
                     if not isinstance(rows, list):
-                        yield _failed(request, SourceError("invalid_response"), encode_cursor(request, st))
+                        yield _failed(request, SourceError("invalid_response"), encode_cursor(self.settings, request, st))
                         return
                     reasons += self._message_reasons(res)
                     if not rows:
@@ -301,7 +310,7 @@ class SplunkAdapter:
                     coverage=_final_coverage(request, counts, reasons, budget_hit) if done else (),
                     truncated=bool(done and (reasons or budget_hit)),
                     warnings=warnings,
-                    next_cursor=None if done else encode_cursor(request, st),
+                    next_cursor=None if done else encode_cursor(self.settings, request, st),
                     resumable=True,
                     cursor_expires_at=None if done else datetime.now(UTC) + ttl,
                 )
@@ -359,7 +368,7 @@ class SplunkAdapter:
             "output_mode": "json",
         })
         sid = body.get("sid")
-        if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_.@-]+", sid):
+        if not isinstance(sid, str) or not _SID.fullmatch(sid):
             raise SourceError("invalid_response")
         self._jobs.setdefault(request.run_id, set()).add(sid)
         return sid
@@ -419,6 +428,10 @@ class SplunkAdapter:
             msgs = [{"text": t} for v in msgs.values() for t in (v if isinstance(v, list) else [v])]
         texts = [m.get("text", "") for m in msgs if isinstance(m, dict)]
         return ["source_limit_message"] if any(isinstance(t, str) and _LIMIT_MSG.search(t) for t in texts) else []
+
+
+def _count(v: object) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
 
 
 def _final_coverage(request: SourceRequest, counts: Counter, reasons: list[str], budget_hit: bool):

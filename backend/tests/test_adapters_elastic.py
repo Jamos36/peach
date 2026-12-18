@@ -178,7 +178,7 @@ def _settings(tmp_path, allow=(HOST,)):
     secrets.mkdir(exist_ok=True)
     (secrets / "es-key").write_text("a2V5LWlkOmtleQ==\n")
     (secrets / "es-basic").write_text("reader-1:pw-1\n")
-    return Settings(secrets_dir=secrets, egress_allowlist=frozenset(allow))
+    return Settings(secrets_dir=secrets, state_dir=tmp_path / "state", egress_allowlist=frozenset(allow))
 
 
 def _adapter(tmp_path, fake, allow=(HOST,), secret_name="es-key", **opts):
@@ -309,9 +309,9 @@ def test_cursor_past_keep_alive_is_expired_without_querying(tmp_path):
     fake = FakeCluster([_doc(n) for n in range(5)])
     a = _adapter(tmp_path, fake)
     first = _pages(a, _req(), stop_after=1)
-    state = decode_cursor(_req(), first[0].next_cursor) | {"exp": 0}
+    state = decode_cursor(a.settings, _req(), first[0].next_cursor) | {"exp": 0}
     before = fake.searches
-    rest = _pages(a, _req(cursor=encode_cursor(_req(), state)))
+    rest = _pages(a, _req(cursor=encode_cursor(a.settings, _req(), state)))
     assert rest[0].warnings[0].code == "cursor_expired" and fake.searches == before
 
 

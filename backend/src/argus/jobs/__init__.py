@@ -3,6 +3,7 @@
 States the worker owns (running and its outcomes) are written only by argus.worker under a lease.
 """
 
+import hashlib
 import sqlite3
 import uuid
 from datetime import datetime
@@ -33,6 +34,12 @@ class Investigation(JobRecord):
     cancel_requested: bool = False
     windows_committed: int = 0      # measured: committed windows
     windows_total: int | None = None  # None: unknown
+
+
+def server_run_id(user_id: str, idempotency_key: str) -> str:
+    """Run ids are chosen by the server, never the client: stable per caller and Idempotency-Key, so a repeated
+    launch maps to the same run, and unguessable across users."""
+    return "run-" + hashlib.sha256(f"{user_id}|{idempotency_key}".encode()).hexdigest()[:32]
 
 
 def progress_note(windows_committed: int, windows_total: int | None) -> str:

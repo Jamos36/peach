@@ -46,7 +46,8 @@ config is validated: a missing, zero, negative, infinite or over-cap attempt cou
   that scope are dropped and counted in an `outside_scope` notice, never passed on. Malformed items are counted
   by reason in `rows_rejected`.
 - **Failures.** A failed request yields `failed` coverage and a cursor at the last completed page
-  (`resumable`). Error codes never contain URLs, tokens or response bodies.
+  (`resumable`). Cursors are bound to the request scope and signed with the deployment cursor key
+  (`<state_dir>/cursor.key`), so the position and the emitted-row count cannot be edited (`cursor_invalid`). Error codes never contain URLs, tokens or response bodies.
 - **Estimate.** Uses the source-reported total (one request with page size 1) when `total_path` is set.
   Otherwise the row count is unknown.
 - **Aggregate.** Not supported natively. Every bucket count is `None` (unknown) and coverage is `unknown`.

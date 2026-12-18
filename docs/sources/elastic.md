@@ -39,7 +39,8 @@ The subject field must be a `keyword` field (exact `terms` match).
   otherwise by `tiebreaker_field` (OpenSearch, with point in time from 2.4). Paging uses `search_after`, so
   repeated timestamps across a page boundary produce no duplicates or gaps.
 - **Snapshots and expiry.** The cursor carries the point-in-time id, `search_after` values, per-subject
-  counts and an expiry time; it is bound to the request scope. An expired point in time (by clock or
+  counts and an expiry time; it is bound to the request scope and signed with the deployment cursor key
+  (`<state_dir>/cursor.key`), so an edited cursor is refused (`cursor_invalid`). An expired point in time (by clock or
   `search_context_missing_exception`) yields a `cursor_expired` warning, truncated coverage and
   `resumable: false`. The stream is never restarted silently. Without point in time (OpenSearch < 2.4) the
   adapter reports `snapshot_pagination: false`; results can change between pages.

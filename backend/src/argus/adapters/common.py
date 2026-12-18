@@ -5,8 +5,12 @@ Nothing here logs, renders or executes record content. Errors carry codes, never
 """
 
 import base64
+import hashlib
+import hmac
 import json
+import os
 import re
+import secrets
 from collections import Counter
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
@@ -31,6 +35,7 @@ from argus.contracts import (
     config_hash,
 )
 from argus.net import EgressDenied
+from argus.settings import Settings
 
 STAGE = "retrieval"
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -285,18 +290,59 @@ def scope_key(request: SourceRequest) -> str:
     return config_hash(scope)[:32]
 
 
-def encode_cursor(request: SourceRequest, state: dict) -> str:
-    raw = json.dumps({"scope": scope_key(request), **state}, separators=(",", ":"), sort_keys=True)
-    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+class CursorInvalid(ValueError):
+    """A resume cursor is malformed, unsigned, tampered with or bound to another scope. Message: `cursor_invalid`."""
+
+    code = "cursor_invalid"
+
+    def __init__(self) -> None:
+        super().__init__(self.code)
 
 
-def decode_cursor(request: SourceRequest, cursor: str) -> dict:
+def cursor_key(settings: Settings) -> bytes:
+    """Deployment HMAC key for cursors: <state_dir>/cursor.key, 32 random bytes created (0600) on first use."""
+    path = Path(settings.state_dir) / "cursor.key"
     try:
-        state = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        key = path.read_bytes()
+    except FileNotFoundError:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key = secrets.token_bytes(32)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:  # another process created it first
+            return cursor_key(settings)
+        with os.fdopen(fd, "wb") as f:
+            f.write(key)
+    if len(key) < 32:
+        raise OSError("cursor key is too short")
+    return key
+
+
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _mac(settings: Settings, payload: str) -> str:
+    return _b64(hmac.new(cursor_key(settings), payload.encode(), hashlib.sha256).digest())
+
+
+def encode_cursor(settings: Settings, request: SourceRequest, state: dict) -> str:
+    """`<payload>.<hmac>`: the state plus its request scope, signed so a client cannot edit offsets, ids or counts."""
+    payload = _b64(json.dumps({"scope": scope_key(request), **state}, separators=(",", ":"), sort_keys=True).encode())
+    return f"{payload}.{_mac(settings, payload)}"
+
+
+def decode_cursor(settings: Settings, request: SourceRequest, cursor: str) -> dict:
+    """The signed state of a cursor issued for this request scope, or CursorInvalid."""
+    payload, _, mac = cursor.partition(".")
+    if not hmac.compare_digest(mac.encode(), _mac(settings, payload).encode()):
+        raise CursorInvalid
+    try:
+        state = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
         if not isinstance(state, dict) or state.pop("scope") != scope_key(request):
             raise ValueError
-    except (ValueError, KeyError, TypeError) as e:
-        raise ValueError("cursor does not belong to this request scope") from e
+    except (ValueError, KeyError, TypeError):
+        raise CursorInvalid from None
     return state
 
 

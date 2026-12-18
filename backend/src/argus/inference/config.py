@@ -8,13 +8,21 @@ Routing rules (argus.inference.service):
 - `fallback_for` maps a task to the model this provider serves as the task's explicitly approved fallback. It is
   used only after an availability failure on the primary, and only if its own data classes allow the request.
 - `allowed_data_classes` lists the data classes the site approved sending to this provider.
+
+Scheduling (07C, argus.inference.scheduler); all optional, no default policy:
+- `max_concurrent`: calls running at once on this provider (interactive and background together). Unset: not
+  bounded for interactive calls; background calls are refused (`inference_limits_unset`).
+- `max_queued`: background calls that may wait for this provider. Unset: background calls are refused. A full
+  queue refuses with `inference_queue_full`. Interactive calls never count against it.
+- `requests_per_minute` / `tokens_per_minute`: token-bucket rates. Site decision: unset means no rate limit, only
+  the concurrency limit applies.
 """
 
 import json
 from typing import Annotated, Any, Literal
 
 import httpx
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, PositiveInt, field_validator, model_validator
 
 from argus.contracts import Contract
 
@@ -80,6 +88,10 @@ class ModelProvider(Contract):
     rest: RestOptions | None = None  # required for kind "rest"
     # Connection tests also send one fixed, non-sensitive structured-output request to the first assigned model.
     probe_structured_output: bool = False
+    max_concurrent: PositiveInt | None = None
+    max_queued: PositiveInt | None = None
+    requests_per_minute: PositiveInt | None = None
+    tokens_per_minute: PositiveInt | None = None
 
     @field_validator("base_url")
     @classmethod

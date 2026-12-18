@@ -202,7 +202,7 @@ class ElasticAdapter:
         first = request.cursor is None
         st = {"pit": None, "after": None, "emitted": 0, "exp": None, "counts": {}, "partial": None}
         if not first:
-            st = decode_cursor(request, request.cursor)
+            st = decode_cursor(self.settings, request, request.cursor)
         limit, run = request.budget.max_rows, request.run_id
         size = min(request.page_size or self.opts.page_size, self.opts.page_size)
         keep_alive = timedelta(seconds=self.opts.pit_keep_alive_seconds)
@@ -238,11 +238,12 @@ class ElasticAdapter:
                     if e.error_type in _EXPIRED:
                         yield self._expired(request, st)
                         return
-                    yield _failed(request, e, encode_cursor(request, st), _ts(st["exp"]))
+                    yield _failed(request, e, encode_cursor(self.settings, request, st), _ts(st["exp"]))
                     return
                 hits = (body.get("hits") or {}).get("hits")
                 if not isinstance(hits, list):
-                    yield _failed(request, SourceError("invalid_response"), encode_cursor(request, st), _ts(st["exp"]))
+                    yield _failed(request, SourceError("invalid_response"), encode_cursor(self.settings, request, st),
+                                  _ts(st["exp"]))
                     return
                 if st["pit"]:
                     self._renew_pit(run, st, body.get("pit_id"), keep_alive)
@@ -278,7 +279,7 @@ class ElasticAdapter:
                     coverage=self._final_coverage(request, st, counts, budget_hit) if done else (),
                     truncated=bool(done and (budget_hit or st["partial"])),
                     warnings=warnings,
-                    next_cursor=None if done else encode_cursor(request, st),
+                    next_cursor=None if done else encode_cursor(self.settings, request, st),
                     resumable=True,
                     cursor_expires_at=None if done else _ts(st["exp"]),
                 )

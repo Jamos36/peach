@@ -11,6 +11,7 @@ import {
 import { useLoad, Result, type Load } from "../components/Load";
 import { Chip, EmptyState, ErrorText, Page, SetupActions } from "../components/ui";
 import { investigationBlocker, useModules } from "../modules";
+import { MultiSubjectForm } from "./Selections";
 import {
   BUDGET_FIELDS,
   dayCount,
@@ -34,9 +35,29 @@ export function NewInvestigation() {
           <SetupActions />
         </EmptyState>
       ) : (
-        <SingleSourceForm />
+        <SubjectModes />
       )}
     </Page>
+  );
+}
+
+function SubjectModes() {
+  const [mode, setMode] = useState<"single" | "multi">("single");
+  return (
+    <>
+      <fieldset className="mode-switch" aria-label="Subjects">
+        <legend>Subjects</legend>
+        <label className="check">
+          <input type="radio" name="subject-mode" checked={mode === "single"} onChange={() => setMode("single")} />
+          One subject
+        </label>
+        <label className="check">
+          <input type="radio" name="subject-mode" checked={mode === "multi"} onChange={() => setMode("multi")} />
+          Several subjects (paste, CSV, random sample, another case, template)
+        </label>
+      </fieldset>
+      {mode === "single" ? <SingleSourceForm /> : <MultiSubjectForm />}
+    </>
   );
 }
 

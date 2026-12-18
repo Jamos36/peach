@@ -245,14 +245,19 @@ def test_worker_owned_states_cannot_be_set_through_transitions(api):
     assert r.status_code == 200 and r.json()["state"] == "cancelled"
 
 
-def test_run_id_is_unique_per_job(api):
+def test_run_id_is_chosen_by_the_server(api):
+    """Client run ids are ignored, so they cannot collide with or probe other cases' runs (review L-6)."""
     c, h, _, case, _, _ = api
-    _queued(c, h, case, "run-1")
+    first = _queued(c, h, case, "run-1")
     p = {"run_id": "run-1", "purpose": "purpose-b", "actor": "user-a", "scope_ref": "scope-1",
          "interval": {"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"},
          "source_ids": ["src-1"], "modules": ["core"], "analysis_mode": "survey", "test": True}
     r = c.post("/api/v1/investigations", json={"case_id": case, "plan": p}, headers={**h, "Idempotency-Key": "k2"})
-    assert r.status_code == 409 and r.json()["code"] == "run_id_conflict"
+    assert r.status_code == 201
+    run_ids = {c.get(f"/api/v1/investigations/{first}", headers=h).json()["run_id"], r.json()["run_id"]}
+    assert len(run_ids) == 2 and "run-1" not in run_ids
+    again = c.post("/api/v1/investigations", json={"case_id": case, "plan": p}, headers={**h, "Idempotency-Key": "k2"})
+    assert again.status_code == 200 and again.json()["run_id"] == r.json()["run_id"]
     p["run_id"] = "../x"
     r = c.post("/api/v1/investigations", json={"case_id": case, "plan": p}, headers={**h, "Idempotency-Key": "k3"})
     assert r.status_code == 422

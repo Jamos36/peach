@@ -13,10 +13,12 @@ subject_days: one row per source x requested subject x UTC day window, gaps incl
     snapshot          source snapshot label (04B): "recorded", "changed" (recomputed because the source changed
                       since an earlier commit) or "unknown" (the adapter cannot tell); null when not tracked.
 action_days: source_id, window_start, subject_ref, action, events (observed rows; join subject_days for coverage).
+process_days: source_id, window_start, subject_ref, process_name, events (observed rows of detailed scans with a
+    normalized process name; join subject_days for coverage). Empty for aggregate windows (06A: applications).
 """
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import polars as pl
@@ -36,6 +38,8 @@ SUBJECT_DAYS = {
     "examined_by": pl.String(), "plan_reason": pl.String(), "snapshot": pl.String(),
 }
 ACTION_DAYS = {"source_id": pl.String(), "window_start": _UTC, **ACTION_COUNTS}
+PROCESS_COUNTS = {"subject_ref": pl.String(), "process_name": pl.String(), "events": pl.UInt32()}
+PROCESS_DAYS = {"source_id": pl.String(), "window_start": _UTC, **PROCESS_COUNTS}
 
 
 def features_dir(ctx: JobContext) -> Path:
@@ -47,12 +51,15 @@ def _stem(window: Window) -> str:
     return hashlib.sha256("|".join(window.key).encode()).hexdigest()[:24]
 
 
-def write_window(ctx: JobContext, window: Window, subject_days: pl.DataFrame, action_days: pl.DataFrame) -> None:
+def write_window(ctx: JobContext, window: Window, subject_days: pl.DataFrame, action_days: pl.DataFrame,
+                 process_days: pl.DataFrame | None = None) -> None:
     d = features_dir(ctx)
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     stem = _stem(window)
     subject_days.select(list(SUBJECT_DAYS)).write_parquet(d / f"{stem}.subjects.parquet")
     action_days.select(list(ACTION_DAYS)).write_parquet(d / f"{stem}.actions.parquet")
+    procs = pl.DataFrame(schema=PROCESS_DAYS) if process_days is None else process_days.select(list(PROCESS_DAYS))
+    procs.write_parquet(d / f"{stem}.processes.parquet")
     ctx.check_scratch()
 
 
@@ -62,6 +69,7 @@ class Features:
     action_days: pl.DataFrame
     # committed by an earlier attempt of this job: their features expired with that attempt's scratch
     expired_windows: tuple[tuple[str, str], ...]
+    process_days: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=PROCESS_DAYS))
 
     def coverage(self) -> tuple[CoverageRecord, ...]:
         """One record per subject-day. An examined record's reason says how it was examined when that is not a
@@ -89,11 +97,14 @@ def read_features(ctx: JobContext) -> Features:
     d = features_dir(ctx)
     subj = sorted(d.glob("*.subjects.parquet")) if d.is_dir() else []
     acts = sorted(d.glob("*.actions.parquet")) if d.is_dir() else []
+    procs = sorted(d.glob("*.processes.parquet")) if d.is_dir() else []
     subject_days = pl.concat([pl.read_parquet(p) for p in subj]) if subj else pl.DataFrame(schema=SUBJECT_DAYS)
     action_days = pl.concat([pl.read_parquet(p) for p in acts]) if acts else pl.DataFrame(schema=ACTION_DAYS)
+    process_days = pl.concat([pl.read_parquet(p) for p in procs]) if procs else pl.DataFrame(schema=PROCESS_DAYS)
     present = {(s, ts(w)) for s, w in subject_days.select("source_id", "window_start").unique().iter_rows()}
     return Features(
         subject_days=subject_days.sort("source_id", "window_start", "subject_ref"),
         action_days=action_days.sort("source_id", "window_start", "subject_ref", "action", nulls_last=True),
         expired_windows=tuple(sorted(ctx.committed() - present)),
+        process_days=process_days.sort("source_id", "window_start", "subject_ref", "process_name", nulls_last=True),
     )

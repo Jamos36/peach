@@ -22,9 +22,11 @@ def env(tmp_path):
     with app.state.db.transaction() as conn:
         create_user(conn, "admin-1", "testpass0001", {"admin"})
         for name, roles in (("user-a", {"analyst"}), ("user-b", {"analyst"}), ("approver-1", {"approver"}),
-                            ("both-1", {"analyst", "approver"})):
+                            ("both-1", {"analyst"})):
             uid = create_user(conn, name, "testpass0001", roles)
             h[name] = {"Authorization": f"Bearer {create_session(conn, uid, timedelta(hours=1))}"}
+        # A combined analyst+approver account predating D-013 (create_user now refuses the combination).
+        conn.execute("INSERT INTO user_roles (user_id, role) SELECT id, 'approver' FROM users WHERE username = 'both-1'")
     c = TestClient(app)
     case = c.post(f"{API}/cases", json={"title": "case-1"}, headers=h["user-a"]).json()["case_id"]
     return c, h, case, app

@@ -64,7 +64,8 @@ def test_new_job_is_draft_with_plan_hash(env):
     body = _launch(*env).json()
     assert body["state"] == "draft" and body["attempt"] == 1
     assert body["plan_hash"] == RunPlan.model_validate(_plan()).config_hash
-    assert body["run_id"] == "run-1"
+    assert body["run_id"] != "run-1" and body["run_id"].startswith("run-")  # client run_id is ignored
+    assert body["plan"]["run_id"] == body["run_id"]
 
 
 def test_actor_must_be_caller(env):

@@ -2,11 +2,15 @@
 Structural fixtures only; an in-memory SQLite stands in for the driver connection (dialect-neutral logic)."""
 
 import asyncio
+import base64
 import importlib
+import json
 import sqlite3
+import ssl
 import types
 from datetime import UTC, datetime, timedelta
 
+import certifi
 import pytest
 from pydantic import ValidationError
 
@@ -23,6 +27,7 @@ from argus.adapters.sql import (
     dialect_availability,
 )
 from argus.adapters.sql import dialects as dialects_mod
+from argus.adapters.sql.dialects import TlsRequired
 from argus.contracts import (
     AggregateRequest,
     Budgets,
@@ -146,10 +151,11 @@ def _db(tmp_path, rows, ts_type="TSTEXT"):
     return path
 
 
-def _adapter(tmp_path, rows, view=None, ts_type="TSTEXT"):
+def _adapter(tmp_path, rows, view=None, ts_type="TSTEXT", state=None):
     path, log = _db(tmp_path, rows, ts_type), []
     view = view or _view(relation="activity")
-    return SqlViewAdapter(SRC, view, Settings(), connect=lambda: _Conn(path, log), dialect=SQLITE), log
+    settings = Settings(state_dir=state or tmp_path / "state")
+    return SqlViewAdapter(SRC, view, settings, connect=lambda: _Conn(path, log), dialect=SQLITE), log
 
 
 def _pages(adapter, req):
@@ -330,6 +336,66 @@ def test_mysql_session_is_read_only_with_execution_time_limit():
     assert DIALECTS["mysql"].begin == "START TRANSACTION READ ONLY"
 
 
+def test_postgres_requires_verified_tls_by_default_with_site_ca(tmp_path):
+    seen = {}
+    drv = types.SimpleNamespace(connect=lambda **kw: seen.update(kw) or _Rec())
+    DIALECTS["postgres"].connect(drv, OPTS, "pw", ca_file="/etc/argus/ca.pem")
+    assert seen["sslmode"] == "verify-full" and seen["sslrootcert"] == "/etc/argus/ca.pem"
+    seen.clear()
+    DIALECTS["postgres"].connect(drv, OPTS.model_copy(update={"sslmode": "verify-ca"}), "pw")
+    assert seen["sslmode"] == "verify-ca" and "sslrootcert" not in seen  # libpq default root store
+    for weak in ("prefer", "require", "disable", "allow"):
+        with pytest.raises(TlsRequired):
+            DIALECTS["postgres"].connect(drv, OPTS.model_copy(update={"sslmode": weak}), "pw")
+    # explicit plaintext exception (host in egress_http_allowlist): the configured mode is used as given
+    DIALECTS["postgres"].connect(drv, OPTS.model_copy(update={"sslmode": "disable"}), "pw", plaintext_ok=True)
+    assert seen["sslmode"] == "disable"
+    with pytest.raises(ValidationError):
+        SqlOptions.model_validate(OPTS.model_dump() | {"sslmode": "verify-full sslrootcert=/tmp/x"})
+
+
+def test_mysql_requires_verified_tls_unless_plaintext_allowed():
+    seen = {}
+    drv = types.SimpleNamespace(connect=lambda **kw: seen.update(kw) or _Rec())
+    DIALECTS["mysql"].connect(drv, OPTS, "pw", ca_file=certifi.where())
+    ctx = seen["ssl"]
+    assert isinstance(ctx, ssl.SSLContext) and ctx.check_hostname and ctx.verify_mode is ssl.CERT_REQUIRED
+    seen.clear()
+    DIALECTS["mysql"].connect(drv, OPTS, "pw", plaintext_ok=True)
+    assert "ssl" not in seen
+
+
+def test_mssql_unencrypted_needs_plaintext_exception():
+    drv = types.SimpleNamespace(connect=lambda s, **kw: _Rec())
+    with pytest.raises(TlsRequired):
+        DIALECTS["mssql"].connect(drv, OPTS.model_copy(update={"encrypt": False}), "pw")
+    DIALECTS["mssql"].connect(drv, OPTS.model_copy(update={"encrypt": False}), "pw", plaintext_ok=True)
+
+
+def test_session_applies_tls_policy_from_settings(tmp_path):
+    (tmp_path / "sql-src-1").write_text("pw")
+    host = SRC.options["host"]
+    src = SRC.model_copy(update={"options": SRC.options | {"sslmode": "prefer"}})
+    seen = {}
+
+    def session(**kw):
+        a = SqlViewAdapter(src, _view(), Settings(secrets_dir=tmp_path, egress_allowlist=frozenset({host}),
+                                                  ca_bundle=tmp_path / "ca.pem", **kw))
+        if a.session.unavailable:
+            pytest.skip("psycopg not importable here")
+        a.session._driver = types.SimpleNamespace(connect=lambda **k: seen.update(k) or _Rec())
+        return a
+
+    [page] = _pages(session(), _req())
+    assert page.warnings[0].code == "tls_required" and page.coverage[0].state is CoverageState.failed
+    assert not seen
+    session(egress_http_allowlist=frozenset({host})).session.connect()
+    assert seen["sslmode"] == "prefer"
+    src = src.model_copy(update={"options": src.options | {"sslmode": None}})
+    session().session.connect()
+    assert seen["sslmode"] == "verify-full" and seen["sslrootcert"] == str(tmp_path / "ca.pem")
+
+
 def test_mssql_connection_requests_read_intent_and_escapes_values():
     seen = {}
     rec = _Rec()
@@ -369,10 +435,21 @@ def test_resume_from_cursor_continues_without_duplicates(tmp_path):
     assert rest[-1].coverage[0].processed_records is None  # resumed streams don't know earlier pages
 
 
+def test_signed_cursor_cannot_reset_row_budget(tmp_path):
+    adapter, _ = _adapter(tmp_path, [_row(i, 5) for i in range(1, 6)])
+    cursor = _pages(adapter, _req(budget=Budgets(max_rows=3)))[0].next_cursor
+    payload, mac = cursor.split(".")
+    state = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))) | {"n": 0}
+    forged = base64.urlsafe_b64encode(json.dumps(state, separators=(",", ":"), sort_keys=True).encode())
+    with pytest.raises(ValueError, match="cursor_invalid"):
+        _pages(adapter, _req(budget=Budgets(max_rows=3), cursor=forged.decode().rstrip("=") + "." + mac))
+
+
 def test_cursor_is_bound_to_view_version(tmp_path):
     adapter, _ = _adapter(tmp_path, [_row(i, 5) for i in range(1, 6)])
     cursor = _pages(adapter, _req())[0].next_cursor
-    other, _ = _adapter(tmp_path / "b", [], view=_view(relation="activity", mapping=_mapping(version="2")))
+    other, _ = _adapter(tmp_path / "b", [], view=_view(relation="activity", mapping=_mapping(version="2")),
+                        state=tmp_path / "state")
     for bad in (cursor, "not-base64!", cursor[:-4]):
         with pytest.raises(ValueError):
             _pages(other if bad == cursor else adapter, _req(cursor=bad))

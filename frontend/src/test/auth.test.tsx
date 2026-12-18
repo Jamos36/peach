@@ -77,7 +77,8 @@ describe("first administrator", () => {
 
   async function fill() {
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText("Username"), "admin-1");
+    await user.type(await screen.findByLabelText("Setup token"), "token-1");
+    await user.type(screen.getByLabelText("Username"), "admin-1");
     await user.type(screen.getByLabelText("Password"), ENTERED);
     await user.type(screen.getByLabelText("Confirm password"), ENTERED);
     await user.click(screen.getByRole("button", { name: "Create administrator" }));
@@ -97,9 +98,22 @@ describe("first administrator", () => {
     expect(screen.queryByLabelText("Password")).toBeNull();
   });
 
+  it("shows where to read the token when the server refuses it", async () => {
+    stubApi({
+      "/modules": SETUP,
+      "POST /setup/admin": { status: 403, body: { code: "setup_token_invalid", message: "the setup token does not match" } },
+    });
+    renderAt("/");
+    expect((await screen.findAllByText(/docker compose exec argus cat \/var\/argus\/state\/setup-token/)).length).toBeGreaterThan(0);
+    await fill();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("setup_token_invalid");
+    expect((screen.getByLabelText("Setup token") as HTMLInputElement).value).toBe("token-1");
+  });
+
   it("creates the administrator, then continues to sign-in", async () => {
     let created = false;
-    stubApi({
+    const fetch = stubApi({
       "/modules": () => (created ? UNAUTH : SETUP),
       "POST /setup/admin": () => {
         created = true;
@@ -109,6 +123,8 @@ describe("first administrator", () => {
     renderAt("/");
     await fill();
     expect(await screen.findByRole("heading", { level: 1, name: "Administrator created" })).toBeTruthy();
+    const sent = fetch.mock.calls.find(([u]) => String(u) === "/api/v1/setup/admin");
+    expect(JSON.parse(String(sent?.[1]?.body))).toMatchObject({ username: "admin-1", setup_token: "token-1" });
     await userEvent.click(screen.getByRole("button", { name: "Continue to sign in" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeTruthy();
     expect(storageText()).not.toContain(ENTERED);

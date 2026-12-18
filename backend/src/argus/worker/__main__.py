@@ -7,18 +7,18 @@ import signal
 from argus.db import Database
 from argus.settings import Settings
 
-from . import RUNNERS, Worker
+from . import Worker
 
 
 def main() -> None:
     from argus.jobs.binding import make_binder  # imported at run time: the pipeline imports argus.worker
-    from argus.pipeline import KIND, make_runner
+    from argus.jobs.runners import build_runners
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = Settings()
     db = Database(settings.database_path)
     db.migrate()
-    worker = Worker(settings, db, {**RUNNERS, KIND: make_runner(settings, make_binder(settings, db))})
+    worker = Worker(settings, db, build_runners(settings, db, make_binder(settings, db)))
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: worker.stop())
     worker.run_forever()

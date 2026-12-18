@@ -12,7 +12,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from argus.adapters.common import FieldMapping, MappingNotApproved
+from argus.adapters.common import FieldMapping, MappingNotApproved, decode_cursor, encode_cursor
 from argus.adapters.splunk import SearchTemplate, SplunkAdapter, quote
 from argus.contracts import (
     AggregateRequest,
@@ -112,7 +112,7 @@ def _settings(tmp_path, allow=(HOST,)):
     secrets = tmp_path / "secrets"
     secrets.mkdir(exist_ok=True)
     (secrets / "sp-token").write_text("tok-1\n")
-    return Settings(secrets_dir=secrets, egress_allowlist=frozenset(allow))
+    return Settings(secrets_dir=secrets, state_dir=tmp_path / "state", egress_allowlist=frozenset(allow))
 
 
 def _adapter(tmp_path, fake, allow=(HOST,), template=TEMPLATE, secret_name="sp-token", **opts):
@@ -181,10 +181,37 @@ def test_injection_attempt_in_subject_is_quoted(tmp_path):
 
 
 @pytest.mark.parametrize("bad", ["index=a | delete", "index=a earliest=-30d", "index=a `macro`",
-                                 "index=a [search index=b]", 'index=a "unbalanced', "index=a LATEST = now"])
+                                 "index=a [search index=b]", 'index=a "unbalanced', "index=a LATEST = now",
+                                 # escaped quote hid an open string (review exploit)
+                                 'index=a x="\\"" y="', 'index=a x="a\\b"',
+                                 # parens could close the wrapper and widen scope
+                                 "index=a) OR (index=*", "index=a (x=1 OR y=2)",
+                                 # legacy time modifiers
+                                 "index=a daysago=3650", "index=a hoursago=1", "index=a minutesago=1",
+                                 "index=a monthsago=1", "index=a starttime=01/01/2000:00:00:00",
+                                 "index=a endtime=01/01/2030:00:00:00", "index=a starttimeu=0",
+                                 "index=a endtimeu=0", "index=a searchtimespandays=3650",
+                                 "index=a searchtimespanhours=1", "index=a _index_earliest=0",
+                                 "index=a _index_latest=now"])
 def test_template_must_be_plain_base_search(bad):
     with pytest.raises(ValueError):
         SearchTemplate(id="tpl-1", version="1", approved=True, approved_by="reviewer-1", search=bad)
+
+
+def test_review_exploit_subject_cannot_escape_string_or_template():
+    with pytest.raises(ValueError):
+        SearchTemplate(id="tpl-1", version="1", approved=True, approved_by="reviewer-1", search='index=a x="\\"" y="')
+    with pytest.raises(ValueError):
+        SearchTemplate(id="tpl-1", version="1", approved=True, approved_by="reviewer-1", search="index=a) OR (index=*")
+
+
+def test_subject_with_spl_is_quoted_inside_plain_template(tmp_path):
+    evil = "subj-a) | outputlookup x.csv | search (q"
+    fake = FakeSplunk([])
+    _pages(_adapter(tmp_path, fake), _req(subject_refs=(evil,)))
+    search = fake.created_form()["search"]
+    assert search.startswith(f'search ({TEMPLATE.search}) (user={quote(evil)}) | where ')
+    assert f"| where 'user'={quote(evil)} | fields " in search
 
 
 def test_unapproved_template_refused(tmp_path):
@@ -254,6 +281,29 @@ def test_interrupted_results_resume_from_cursor(tmp_path):
     assert _res(first) + _res(rest) == [f"res-{n}" for n in range(5)]
     assert fake.created == 1 and fake.jobs == {}
     assert rest[-1].coverage[0].processed_records == 5
+
+
+def test_cursor_sid_is_revalidated_after_decoding(tmp_path):
+    fake = FakeSplunk([_row(n, minute=n) for n in range(5)])
+    fake.fail_results_at = 2
+    a = _adapter(tmp_path, fake)
+    first = _pages(a, _req())
+    state = decode_cursor(a.settings, _req(), first[-1].next_cursor) | {"sid": "../../saved/searches/x"}
+    forged = encode_cursor(a.settings, _req(), state)  # even with a valid signature
+    before = len(fake.calls)
+    with pytest.raises(ValueError, match="cursor_invalid"):
+        _pages(a, _req(cursor=forged))
+    assert len(fake.calls) == before  # nothing was requested, nothing deleted
+
+
+def test_tampered_cursor_is_refused(tmp_path):
+    fake = FakeSplunk([_row(n, minute=n) for n in range(5)])
+    fake.fail_results_at = 2
+    a = _adapter(tmp_path, fake)
+    cursor = _pages(a, _req())[-1].next_cursor
+    payload, mac = cursor.split(".")
+    with pytest.raises(ValueError, match="cursor_invalid"):
+        _pages(a, _req(cursor=payload[:-2] + ("A" if payload[-2] != "A" else "B") + payload[-1] + "." + mac))
 
 
 def test_expired_job_is_explicit_not_rerun(tmp_path):

@@ -47,8 +47,10 @@ SettingsAdmin = Annotated[Principal, Depends(require("admin.settings"))]
 _NAME = r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$"  # same rule as Settings.read_secret
 _SECRET_NAME = re.compile(_NAME)
 HEALTH_TIMEOUT_SECONDS = 15
-# Retention object types the site can set (sessions follow ARGUS_SESSION_TTL_SECONDS instead).
-RETENTION_TYPES = tuple(t for t in EXPIRING_TABLES if t != "sessions")
+# Retention object types the site can set (sessions follow ARGUS_SESSION_TTL_SECONDS, login_throttle the lockout
+# settings instead; analytics rows take the checkpoints retention).
+RETENTION_TYPES = tuple(t for t in EXPIRING_TABLES if t not in ("sessions", "login_throttle")
+                        and not t.startswith("analytics_"))
 
 _EGRESS_CODES = {
     "host not in egress allowlist": ("not_allowlisted", "host is not on the egress allowlist"),

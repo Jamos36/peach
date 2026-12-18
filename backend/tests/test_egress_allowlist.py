@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 
 import httpx
 import pytest
@@ -78,3 +79,79 @@ def test_async_client_blocks_off_allowlist_redirect():
     with pytest.raises(EgressDenied):
         asyncio.run(run())
     assert len(seen) == 1
+
+
+@pytest.mark.parametrize("url", [
+    "https://evil.com\\.corp.internal/x",     # backslash inside the host
+    "https://evil.com%00.corp.internal/x",    # percent-encoded NUL
+    "https://a b.corp.internal/x",
+    "https://a_b.corp.internal/x",            # hosts are letters, digits, dot and dash only
+])
+def test_hosts_with_odd_characters_are_denied(url):
+    with pytest.raises(EgressDenied):
+        check_endpoint(url, S)
+
+
+def test_idna_host_is_normalized_before_matching():
+    assert check_endpoint("https://bücher.corp.internal/x", S).host == "bücher.corp.internal"
+
+
+PORTS = Settings(egress_allowlist=frozenset({"es.internal:9200", ".corp.internal", "[2001:db8::1]:8443",
+                                             "2001:db8::2", "plain.internal:8080"}),
+                 egress_http_allowlist=frozenset({"plain.internal:8080"}))
+
+
+@pytest.mark.parametrize("url", ["https://es.internal:9200/x", "https://x.corp.internal:1234/x",
+                                 "https://[2001:db8::1]:8443/x", "https://[2001:db8::2]:9/x",
+                                 "http://plain.internal:8080/x"])
+def test_entries_with_port_allow_that_port_and_entries_without_allow_any(url):
+    assert check_endpoint(url, PORTS)
+
+
+@pytest.mark.parametrize("url", ["https://es.internal/x", "https://es.internal:9201/x",
+                                 "https://[2001:db8::1]/x", "http://plain.internal/x"])
+def test_entries_with_port_deny_other_ports(url):
+    with pytest.raises(EgressDenied):
+        check_endpoint(url, PORTS)
+
+
+def _one_ca(tmp_path):
+    import certifi
+    pem = Path(certifi.where()).read_text(encoding="ascii")
+    end = "-----END CERTIFICATE-----"
+    path = tmp_path / "ca.pem"
+    path.write_text(pem[pem.index("-----BEGIN CERTIFICATE-----"):pem.index(end) + len(end)] + "\n")
+    return path
+
+
+@pytest.fixture
+def transports(monkeypatch):
+    seen = []
+
+    def fake(cls):
+        def make(**kw):
+            seen.append(kw.get("verify"))
+            return cls(lambda r: httpx.Response(200))
+        return make
+
+    monkeypatch.setattr(httpx, "HTTPTransport", fake(httpx.MockTransport))
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", fake(httpx.MockTransport))
+    return seen
+
+
+def test_ca_bundle_is_the_default_trust_for_sync_and_async_clients(tmp_path, transports):
+    import ssl
+    s = Settings(egress_allowlist=frozenset({"search.internal"}), ca_bundle=_one_ca(tmp_path))
+    egress_client(s).close()
+    asyncio.run(async_egress_client(s).aclose())
+    assert len(transports) == 2
+    for ctx in transports:
+        assert isinstance(ctx, ssl.SSLContext) and len(ctx.get_ca_certs()) == 1
+        assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
+
+
+def test_explicit_verify_overrides_ca_bundle_and_no_bundle_keeps_default(tmp_path, transports):
+    own = object()
+    egress_client(Settings(ca_bundle=_one_ca(tmp_path)), verify=own).close()
+    egress_client(Settings()).close()
+    assert transports == [own, True]
