@@ -50,14 +50,14 @@ on the site.
 | `/var/argus/secrets` | `secrets/` (dir 0750, files 0440, group 10001) | read-only | One file per secret, referenced by name. |
 | `/var/argus/findings` | `findings/` | read-write, uid 10001 | Analyst-selected findings and exports. Back up. |
 | `/var/argus/state` | `state/` | read-write, uid 10001 | SQLite durable state (`argus.sqlite3`) and the resume-cursor signing key (`cursor.key`, 0600, created on first use; replacing it invalidates open cursors). Back up together with `findings/`. |
-| `ARGUS_IMPORT_DIR` (site choice, e.g. `/var/argus/imports`) | e.g. `imports/` | read-only | Designated file exports. A `file_export` source path must resolve (symlinks followed) to a regular file inside this directory; while unset, file export sources are refused (`import_dir_unset`). |
+| `/var/argus/imports` (`ARGUS_IMPORT_DIR`, set by compose) | `imports/` | read-only | Designated file exports. A `file_export` source path must resolve (symlinks followed) to a regular file inside this directory; while unset, file export sources are refused (`import_dir_unset`). |
 | `/var/argus/scratch` | none (tmpfs, `size=$ARGUS_SCRATCH_SIZE`) | read-write, uid 10001 | Per-job spill; deleted after each job. Never backed up. |
 | `/tmp` | none (tmpfs 64m) | read-write | Python temp files. The root filesystem is read-only. |
 
 Prepare the host once:
 
 ```bash
-sudo mkdir -p /srv/argus/{config,secrets,findings,state}
+sudo mkdir -p /srv/argus/{config,secrets,imports,findings,state}
 sudo chown 10001:10001 /srv/argus/findings /srv/argus/state
 sudo chgrp 10001 /srv/argus/secrets && sudo chmod 0750 /srv/argus/secrets
 ```

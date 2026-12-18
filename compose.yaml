@@ -21,10 +21,12 @@ services:
     environment:
       ARGUS_SCRATCH_QUOTA_BYTES: ${ARGUS_SCRATCH_QUOTA_BYTES:?set ARGUS_SCRATCH_QUOTA_BYTES}
       ARGUS_SCRATCH_TOTAL_BYTES: ${ARGUS_SCRATCH_TOTAL_BYTES:?set ARGUS_SCRATCH_TOTAL_BYTES}
+      ARGUS_IMPORT_DIR: /var/argus/imports   # authorized file exports; read-only, originals never modified
       ARGUS_EGRESS_ALLOWLIST: "[]"   # application-level egress allowlist; empty denies all
     volumes:
       - {type: bind, source: "${ARGUS_HOST_ROOT:?set ARGUS_HOST_ROOT}/config", target: /var/argus/config, read_only: true}
       - {type: bind, source: "${ARGUS_HOST_ROOT}/secrets", target: /var/argus/secrets, read_only: true}
+      - {type: bind, source: "${ARGUS_HOST_ROOT}/imports", target: /var/argus/imports, read_only: true}
       - {type: bind, source: "${ARGUS_HOST_ROOT}/findings", target: /var/argus/findings}
       - {type: bind, source: "${ARGUS_HOST_ROOT}/state", target: /var/argus/state}
     tmpfs:
