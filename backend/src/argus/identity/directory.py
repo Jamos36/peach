@@ -11,7 +11,7 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from datetime import datetime
 from itertools import pairwise
-from typing import Literal
+from typing import ClassVar, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import Field, model_validator
@@ -212,31 +212,29 @@ class Directory:
 
 # ---- loading from an approved export or view -------------------------------------------------------------------
 
-_TARGETS = {
-    "alias": ({"subject_id", "alias", "namespace", "effective_from", "authority"},
-              {"effective_to", "account_type"}),
-    "membership": ({"subject_id", "group", "kind", "effective_from", "authority"}, {"effective_to"}),
-}
+class RowMapping(Contract):
+    """Approved column mapping for operator-supplied reference rows (directory, catalog, grants, ...). Each target
+    comes from a column (`fields`) or a constant for the whole load (`constants`), never both. Subclasses set
+    TARGETS (record -> (required, optional) targets) and MODELS (record -> record model)."""
 
-
-class DirectoryMapping(Contract):
-    """Approved column mapping for directory rows. Each target comes from a column (`fields`) or a constant for
-    the whole load (`constants`), never both."""
+    TARGETS: ClassVar[dict[str, tuple[set[str], set[str]]]] = {}
+    MODELS: ClassVar[dict[str, type[Contract]]] = {}
+    DATES: ClassVar[tuple[str, ...]] = ("effective_from", "effective_to")
 
     id: str = Field(min_length=1)
     version: str = Field(min_length=1)
     approved: bool
     approved_by: str | None = None
-    record: Literal["alias", "membership"]
+    record: str
     fields: dict[str, str] = Field(default_factory=dict)  # target -> source column
     constants: dict[str, str] = Field(default_factory=dict)  # target -> value
-    timestamp_formats: tuple[str, ...] = Field(min_length=1)
+    timestamp_formats: tuple[str, ...] = ()
     timezone: str | None = None
     timestamps_carry_offset: bool = False
 
     @model_validator(mode="after")
-    def _check(self) -> "DirectoryMapping":
-        required, optional = _TARGETS[self.record]
+    def _check(self):
+        required, optional = self.TARGETS[self.record]
         if overlap := set(self.fields) & set(self.constants):
             raise ValueError(f"targets both mapped and constant: {sorted(overlap)}")
         given = set(self.fields) | set(self.constants)
@@ -244,13 +242,32 @@ class DirectoryMapping(Contract):
             raise ValueError(f"unmapped targets: {sorted(missing)}")
         if unknown := given - required - optional:
             raise ValueError(f"unknown targets: {sorted(unknown)}")
-        if {"effective_from", "effective_to"} & set(self.constants):
-            raise ValueError("effective dates must come from columns")
-        if (self.timezone is None) == (not self.timestamps_carry_offset):
-            raise ValueError("declare exactly one of timezone or timestamps_carry_offset")
-        if self.timezone is not None:
-            ZoneInfo(self.timezone)
+        if set(self.DATES) & (required | optional):
+            if set(self.DATES) & set(self.constants):
+                raise ValueError("effective dates must come from columns")
+            if not self.timestamp_formats:
+                raise ValueError("timestamp_formats required for effective dates")
+            if (self.timezone is None) == (not self.timestamps_carry_offset):
+                raise ValueError("declare exactly one of timezone or timestamps_carry_offset")
+            if self.timezone is not None:
+                ZoneInfo(self.timezone)
         return self
+
+    @property
+    def mapping_version(self) -> str:
+        return f"{self.id}:{self.version}"
+
+
+class DirectoryMapping(RowMapping):
+    """Approved column mapping for directory rows."""
+
+    TARGETS: ClassVar[dict[str, tuple[set[str], set[str]]]] = {
+        "alias": ({"subject_id", "alias", "namespace", "effective_from", "authority"},
+                  {"effective_to", "account_type"}),
+        "membership": ({"subject_id", "group", "kind", "effective_from", "authority"}, {"effective_to"}),
+    }
+    MODELS: ClassVar[dict[str, type[Contract]]] = {"alias": AliasRecord, "membership": MembershipRecord}
+    record: Literal["alias", "membership"]
 
 
 class LoadReport(Contract):
@@ -259,13 +276,13 @@ class LoadReport(Contract):
     rejected: dict[str, int]  # reason -> rows (counts only; no values)
 
 
-def load_records(rows: Iterable[Mapping[str, object]], mapping: DirectoryMapping
-                 ) -> tuple[list[AliasRecord] | list[MembershipRecord], LoadReport]:
+def load_records(rows: Iterable[Mapping[str, object]], mapping: RowMapping) -> tuple[list, LoadReport]:
+    """Rows -> records of mapping.MODELS[mapping.record]; rejected rows are counted by reason, never kept."""
     if not (mapping.approved and mapping.approved_by):
-        raise MappingNotApproved(f"directory mapping {mapping.id}:{mapping.version} is not approved")
+        raise MappingNotApproved(f"mapping {mapping.mapping_version} is not approved")
     zone = ZoneInfo(mapping.timezone) if mapping.timezone else None
-    model = AliasRecord if mapping.record == "alias" else MembershipRecord
-    required = _TARGETS[mapping.record][0]
+    model = mapping.MODELS[mapping.record]
+    required = mapping.TARGETS[mapping.record][0]
     out, rejected = [], defaultdict(int)
     for row in rows:
         values = {t: row.get(c) for t, c in mapping.fields.items()} | mapping.constants
@@ -275,7 +292,7 @@ def load_records(rows: Iterable[Mapping[str, object]], mapping: DirectoryMapping
             rejected["missing_required"] += 1
             continue
         bad = None
-        for t in ("effective_from", "effective_to"):
+        for t in mapping.DATES:
             if t in values:
                 parsed = parse_timestamp(values[t], mapping.timestamp_formats, zone)
                 if isinstance(parsed, str):
@@ -292,8 +309,7 @@ def load_records(rows: Iterable[Mapping[str, object]], mapping: DirectoryMapping
             out.append(model(**values))
         except ValueError:
             rejected["invalid_record"] += 1
-    mv = f"{mapping.id}:{mapping.version}"
-    return out, LoadReport(mapping_version=mv, loaded=len(out), rejected=dict(rejected))
+    return out, LoadReport(mapping_version=mapping.mapping_version, loaded=len(out), rejected=dict(rejected))
 
 
 def load_directory(rows: Iterable[Mapping[str, object]], mapping: DirectoryMapping,

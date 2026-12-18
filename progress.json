@@ -100,5 +100,11 @@
   "status": "site_pending",
   "note": "Time-bounded alias/membership directory (job-scoped), resolve with explicit unresolved reasons (shared, ambiguous, conflicting authorities, outside dates), scope narrowing with shortage coverage records, vectorized frame resolution == scalar, exact dedup, cross-source copy linking without removal, lineage-based independent corroboration. Registry probe for per-dialect SQL availability. Site: approved directory export, namespaces, tolerance, lineage map.",
   "evidence": "backend/tests/test_identity_*.py (24), test_modules_registry.py (+4)"
+ },
+ "12A": {
+  "owner": "Rill",
+  "status": "site_pending",
+  "note": "AI governance review: catalog/grants/delegations loaders, approved observation rules, five distinct evidence states (authorized, transferred, present, executed, remotely_invoked) each observed/not_observed/unknown with coverage basis; hash strong vs name weak matching; identities kept distinct; no scores or labels. Site: real catalog/grant exports and observation sources.",
+  "evidence": "backend/tests/test_aigov_*.py (24 passed)"
  }
 }

@@ -21,6 +21,7 @@ from .directory import (
     MembershipRecord,
     Resolution,
     Resolved,
+    RowMapping,
     Unresolved,
     load_directory,
     load_records,
@@ -40,6 +41,6 @@ from .scope import AliasQuery, AliasScope, ExcludedAlias, scope_aliases
 __all__ = [
     "AliasFlag", "AliasQuery", "AliasRecord", "AliasScope", "CopyCounts", "DedupCounts", "Directory",
     "DirectoryCounts", "DirectoryMapping", "ExcludedAlias", "LoadReport", "MembershipChange", "MembershipRecord",
-    "Resolution", "ResolutionCounts", "Resolved", "Unresolved", "dedup_exact", "independent_corroboration",
+    "Resolution", "ResolutionCounts", "Resolved", "RowMapping", "Unresolved", "dedup_exact", "independent_corroboration",
     "lineage_root", "link_copies", "load_directory", "load_records", "resolve_frame", "scope_aliases",
 ]
