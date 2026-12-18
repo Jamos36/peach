@@ -30,7 +30,7 @@ import contextlib
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
@@ -67,6 +67,7 @@ from argus.settings import Settings
 
 from .errors import InferenceBusy, ScopeExpansionRefused
 from .redact import Redactor
+from .scheduler import INTERACTIVE, CallContext
 from .service import Inference, Limits, Usage
 
 TASK = "discovery.context"
@@ -177,13 +178,29 @@ _active = 0
 _active_lock = threading.Lock()
 
 
-@contextlib.contextmanager
-def _session_slot(limit: int) -> Iterator[None]:
+def _try_enter(limit: int) -> bool:
     global _active
     with _active_lock:
         if _active >= limit:
-            raise InferenceBusy()
+            return False
         _active += 1
+        return True
+
+
+SLOT_POLL_SECONDS = 0.05  # shortcut: background waits poll; use a cross-loop wake-up if sessions queue long
+
+
+@contextlib.asynccontextmanager
+async def _session_slot(limit: int, wait_seconds: float | None) -> AsyncIterator[None]:
+    """Process-wide session cap. Interactive sessions (wait_seconds None) are refused at once with InferenceBusy;
+    background sessions wait for a free slot (polled) up to wait_seconds, then InferenceBusy."""
+    global _active
+    waited = 0.0
+    while not _try_enter(limit):
+        if wait_seconds is None or waited >= wait_seconds:
+            raise InferenceBusy()
+        await asyncio.sleep(SLOT_POLL_SECONDS)
+        waited += SLOT_POLL_SECONDS
     try:
         yield
     finally:
@@ -519,9 +536,11 @@ def _labels(scope: EvidenceScope, redactor: Redactor) -> dict[tuple[str, str], s
 
 async def investigate(inference: Inference, scope: EvidenceScope, question: str, limits: SessionLimits, *,
                       command_text: bool = False, task: str = TASK,
-                      prompt_version: str = PROMPT_VERSION) -> FindingDraft:
+                      prompt_version: str = PROMPT_VERSION, call: CallContext = INTERACTIVE) -> FindingDraft:
     """Run one scoped evidence session. `question` is ARGUS-authored text (never record content).
-    `command_text=True` includes process command lines and declares the command_text data class."""
+    `command_text=True` includes process command lines and declares the command_text data class. `call` sets the
+    scheduling priority, job and ledger (07C); background sessions wait for a session slot, interactive ones are
+    refused when the cap is reached."""
     redactor = Redactor(scope.subject_ids, (r for src in scope.sources.values() for r in src.subject_refs),
                         max_chars=limits.field_chars)
     session = _Session(scope, limits, command_text, redactor, _labels(scope, redactor))
@@ -529,11 +548,12 @@ async def investigate(inference: Inference, scope: EvidenceScope, question: str,
         "start": scope.interval.start.isoformat(), "end": scope.interval.end.isoformat()},
         "subjects": sorted({label for label, _ in session.labels})})
     data_classes = {"event_fields"} | ({"command_text"} if command_text else set())
-    with _session_slot(limits.concurrent_sessions):
+    wait = limits.model.timeout_seconds if call.priority == "background" else None
+    async with _session_slot(limits.concurrent_sessions, wait):
         try:
             result = await inference.run_agent(task, _agent(limits.model), [question, "Scope: " + scope_text],
                                                data_classes, limits.model, prompt_version=prompt_version,
-                                               deps=session)
+                                               deps=session, call=call)
         except ScopeExpansionRefused as exc:
             exc.violations = tuple(session.violations)
             raise

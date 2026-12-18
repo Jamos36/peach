@@ -202,6 +202,8 @@ describe("event explorer", () => {
     });
     renderAt("/investigations/job-1");
     expect(await screen.findByText("1 of 2 windows committed")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Timeline" }).getAttribute("aria-selected")).toBe("true"); // run has data
+    await userEvent.click(screen.getByRole("tab", { name: "Coverage by day" }));
     const table = await screen.findByRole("table", { name: "Coverage by UTC day" });
     const [, day1, day2] = within(table).getAllByRole("row");
     expect(within(day1!).getByText("Examined")).toBeTruthy();

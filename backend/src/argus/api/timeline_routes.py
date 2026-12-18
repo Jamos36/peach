@@ -31,7 +31,8 @@ router = APIRouter(prefix="/api/v1", responses={"default": {"model": ErrorEnvelo
 Reader = Annotated[Principal, Depends(require("investigations.read"))]
 
 ENDED = frozenset({JobState.complete, JobState.partial, JobState.cancelled, JobState.failed})
-DERIVED = ("checkpoints", "analytics_deviations", "analytics_changes", "analytics_context", "discovery_reviews")
+DERIVED = ("checkpoints", "analytics_deviations", "analytics_changes", "analytics_context",
+           "analytics_peer_sets", "analytics_peer_comparisons", "discovery_reviews")
 
 
 class TimelineDay(Contract):

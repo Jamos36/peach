@@ -10,8 +10,8 @@ const W = 960;
 const LEFT = 92;
 const RIGHT = 8;
 const TOP = 24; // change-point chips
-const TRACK = 72;
-const STRIP = 22; // deviation strip under each track
+const TRACK = 96;
+const STRIP = 30; // deviation strip under each track
 const GAP_Y = 14;
 const AXIS = 22;
 

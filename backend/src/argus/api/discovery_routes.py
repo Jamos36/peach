@@ -6,24 +6,31 @@
     GET  /findings/{fid}[?version=n]   /findings/{fid}/versions   POST /findings/{fid}/versions (edit)
     GET  /findings/{fid}/evidence                               each reference re-read live, or why not
     GET  /cases/{case_id}/findings                              latest version of each finding of the case
+    GET  /investigations/{job_id}/usage                         measured inference spend per route (07C)
+    POST /inference/requests/{request_id}/cancel                cancel the caller's own running review (07C)
+    GET  /investigations/{job_id}/coverage-policy               policy, stage accounting, exhaustive|partial (08B)
+    GET  /investigations/{job_id}/exploration   POST (draw)     recorded exploration sample and its reviews (08B)
+    GET  /investigations/{job_id}/sequences     POST (mine)     rare action sequences of mined days (08B)
 
 Gate: permission -> case membership (404) -> discovery module available (424). Candidates and reviews are
 temporary (computed from the job's expiring deviations; reviews expire with its checkpoints). Findings keep event
 references and metadata only. There is no publication path here: every view reports publishable=false.
 Site configuration: `app.state.discovery_config` (DiscoveryConfig; None reports config_unset).
+
+Inference (07C): reviews run at interactive priority on the process scheduler (`app.state.inference_scheduler`, else
+argus.inference.scheduler.shared()), charged to the job's inference budget in `job_usage` like background work. A
+client may send `Inference-Request-Id` and cancel that review with POST /inference/requests/{id}/cancel. An
+unreachable model is reported as review state unavailable; candidates and statistics never depend on a model.
 """
 
 import asyncio
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import Field, NonNegativeInt, PositiveInt
 
-from argus.analytics import Deviation
-from argus.analytics.store import load as load_analytics
-from argus.analytics.store import query_changes
 from argus.auth import Conn, Principal, load_in_scope, require
 from argus.cases.scopes import ScopeDenied
 from argus.contracts import (
@@ -38,11 +45,25 @@ from argus.contracts import (
     UtcDatetime,
     config_hash,
 )
-from argus.db import audit, list_sources, now_utc, ts
-from argus.discovery import Candidate, DiscoveryConfig, publication_block, rank
+from argus.db import audit
+from argus.discovery import Candidate, DiscoveryConfig, publication_block
 from argus.discovery import findings as store
-from argus.discovery.review import Review, load_reviews, review, save_review
-from argus.inference.errors import InferenceError, ModelRouteUnavailable
+from argus.discovery.background import TRANSIENT, error_state, load_candidates, record_in
+from argus.discovery.coverage import CoverageReport, coverage_report, load_record, save_record
+from argus.discovery.exploration import ExplorationSample, ExplorationWindow
+from argus.discovery.review import Review, load_reviews, review, review_key, save_review
+from argus.discovery.semantic import availability as semantic_availability
+from argus.discovery.sequences import SequenceRun, eligible_days, mine_job, select_days
+from argus.inference.errors import InferenceError
+from argus.inference.scheduler import (
+    CallContext,
+    Counters,
+    JobBudget,
+    RouteSpend,
+    UsageLedger,
+    read_spend,
+    shared,
+)
 from argus.inference.scoped import FindingDraft, open_scope
 from argus.inference.service import Inference
 from argus.jobs.binding import SourceUnavailable
@@ -59,8 +80,6 @@ Evidence = Annotated[Principal, Depends(require("evidence.read"))]
 STATISTICAL_ONLY = ("Statistical basis only: this period was not reviewed by a model. The deviations show that "
                     "values differ from this account's comparable history, not why.")
 MAX_EVIDENCE_PAGE = 20
-# shortcut: change points are bounded per series by ChangeConfig.max_change_points; page if jobs grow past this.
-MAX_CHANGE_POINTS = 100_000
 
 
 # Shapes ----------------------------------------------------------------------------------------------------
@@ -72,7 +91,9 @@ class ReviewAvailability(Contract):
 
 
 class ReviewView(Contract):
-    state: Literal["not_requested", "outside_review_bound", "unavailable", "failed", "complete"]
+    # cancelled / busy: this request ended without a review outcome (nothing stored; may be requested again)
+    state: Literal["not_requested", "outside_review_bound", "unavailable", "failed", "complete", "cancelled",
+                   "busy"]
     reason: str | None = None  # machine code
     draft: FindingDraft | None = None
     reviewed_at: UtcDatetime | None = None
@@ -150,19 +171,6 @@ def _require_discovery(request: Request) -> None:
         raise ApiError(424, "module_unavailable", "the discovery module is not available", {"module": "discovery"})
 
 
-def _deviations(conn: sqlite3.Connection, job_id: str, cfg: DiscoveryConfig) -> list[Deviation]:
-    """Stored, unexpired deviations that can qualify (or mark a gap); the rest never reach Python."""
-    rows = conn.execute(
-        "SELECT record_json FROM analytics_deviations WHERE job_id = ? AND (expires_at IS NULL OR expires_at > ?) "
-        "AND (label IN ('excluded_gap', 'flat_baseline', 'limited_support') OR "
-        "(label = 'scored' AND abs(robust_z) >= ?))", (job_id, ts(now_utc()), cfg.min_robust_z))
-    return [Deviation.model_validate_json(raw) for (raw,) in rows]
-
-
-def _lineage(conn: sqlite3.Connection) -> dict[str, str]:
-    return {c.id: v for c in list_sources(conn) if isinstance(v := c.options.get("derived_from"), str)}
-
-
 class _Loaded:
     def __init__(self, row: sqlite3.Row, state: str, cfg: DiscoveryConfig | None, items: tuple[Candidate, ...]):
         self.row, self.state, self.cfg, self.items = row, state, cfg, items
@@ -175,14 +183,8 @@ def _load(conn: sqlite3.Connection, request: Request, who: Principal, job_id: st
     cfg = getattr(request.app.state, "discovery_config", None)
     if cfg is None:
         return _Loaded(row, "config_unset", None, ())
-    run = load_analytics(conn, job_id)
-    if run is None:
-        return _Loaded(row, "not_run", cfg, ())
-    if run.status != "stored":
-        return _Loaded(row, run.status, cfg, ())
-    _, changes = query_changes(conn, job_id, limit=MAX_CHANGE_POINTS)
-    return _Loaded(row, "available", cfg,
-                   rank(job_id, _deviations(conn, job_id, cfg), changes, cfg, derived_from=_lineage(conn)))
+    state, items = load_candidates(conn, job_id, cfg)
+    return _Loaded(row, state, cfg, items)
 
 
 def _availability(request: Request, cfg: DiscoveryConfig) -> ReviewAvailability:
@@ -226,19 +228,33 @@ def _candidate(loaded: _Loaded, cid: str) -> Candidate:
     return found
 
 
+def _scheduler(request: Request):
+    return getattr(request.app.state, "inference_scheduler", None) or shared()
+
+
 def _inference(request: Request, conn: sqlite3.Connection) -> Inference:
     factory = getattr(request.app.state, "inference_factory", None)  # tests replace the model route
     if factory is not None:
         return factory(conn, request.app.state.settings)
     return Inference.from_db(conn, request.app.state.settings,
-                             transport=getattr(request.app.state, "inference_transport", None))
+                             transport=getattr(request.app.state, "inference_transport", None),
+                             scheduler=_scheduler(request))
+
+
+def _ledger(request: Request, job_id: str, plan: RunPlan) -> UsageLedger:
+    return UsageLedger(request.app.state.db, job_id, JobBudget.from_plan(plan))
 
 
 @router.post("/investigations/{job_id}/candidates/{cid}/review")
-def review_candidate(job_id: str, cid: str, request: Request, conn: Conn, who: Writer) -> ReviewView:
+def review_candidate(job_id: str, cid: str, request: Request, conn: Conn, who: Writer,
+                     inference_request_id: Annotated[str | None, Header(max_length=64,
+                                                                        pattern=r"^[A-Za-z0-9_.-]+$")] = None
+                     ) -> ReviewView:
     """Model review of one candidate ranked within review_top_k: context, missing evidence and legitimate
-    explanations, every observed claim citing events re-verified at the source. A stored review is returned as
-    is. When no model can run, the answer is state unavailable with a code and no text."""
+    explanations, every observed claim citing events re-verified at the source. A stored complete review for the
+    same prompt version and inputs is returned as is (no model call). When no model can run, the answer is state
+    unavailable with a code and no text. Runs at interactive priority and is charged to the job's inference
+    budget; a spent budget is refused with 409 inference_budget_exhausted before any model call."""
     if "evidence.read" not in who.permissions:
         raise ApiError(403, "forbidden", "permission required", {"permission": "evidence.read"})
     loaded = _load(conn, request, who, job_id, "discovery.review")
@@ -248,14 +264,18 @@ def review_candidate(job_id: str, cid: str, request: Request, conn: Conn, who: W
         raise ApiError(409, "review_out_of_bound", "only candidates ranked within the review bound can be reviewed",
                        {"rank": c.rank, "top_k": avail.top_k})
     stored = load_reviews(conn, job_id).get(cid)
-    if stored is not None and stored.state == "complete":
-        return _review_view(c, avail, stored)
+    if stored is not None and stored.state == "complete" and stored.fingerprint is None:
+        return _review_view(c, avail, stored)  # stored before 07C: kept as is
     if not avail.available:
+        if stored is not None and stored.state == "complete":
+            return _review_view(c, avail, stored)
         return ReviewView(state="unavailable", reason=avail.reason)
+    key: tuple[str, str] | None = None
 
     def done(state: str, reason: str | None = None, draft: FindingDraft | None = None) -> ReviewView:
+        pv, fp = key or (None, None)
         r = Review(candidate_id=cid, period=c.period, state=state, reason=reason, draft=draft,
-                   reviewed_at=datetime.now(UTC))
+                   reviewed_at=datetime.now(UTC), prompt_version=pv, fingerprint=fp)
         save_review(conn, job_id, r)
         audit(conn, who.user_id, "discovery.review", "job", job_id, state)
         return _review_view(c, avail, r)
@@ -270,23 +290,76 @@ def review_candidate(job_id: str, cid: str, request: Request, conn: Conn, who: W
         return done("unavailable", e.code)
     except SourceUnavailable as e:
         return done("unavailable", e.code)
+    key = review_key(scope, c, loaded.cfg)
+    if stored is not None and stored.reusable(*key):
+        asyncio.run(scope.release())
+        return _review_view(c, avail, stored)
+    ledger = _ledger(request, job_id, loaded.plan)
+    budget, spent = ledger.budget, ledger.totals()
+    if (budget.tokens is not None and spent.tokens >= budget.tokens) or (
+            budget.requests is not None and spent.requests >= budget.requests):
+        asyncio.run(scope.release())
+        raise ApiError(409, "inference_budget_exhausted", "the job's inference budget is spent")
+    call = CallContext.interactive(owner=who.user_id, request_id=inference_request_id, job_id=job_id, ledger=ledger)
     inference = _inference(request, conn)
     audit(conn, who.user_id, "discovery.review", "job", job_id, "started")
     conn.commit()  # no write lock is held while the model runs
 
     async def session():
         try:
-            return await review(inference, scope, c, loaded.cfg)
+            return await review(inference, scope, c, loaded.cfg, call=call)
         finally:
             await scope.release()
 
     try:
         draft = asyncio.run(session())
-    except ModelRouteUnavailable as e:
-        return done("unavailable", e.code)
+    except TRANSIENT as e:  # cancelled, busy: no review outcome, nothing stored
+        audit(conn, who.user_id, "discovery.review", "job", job_id, e.code)
+        return ReviewView(state="cancelled" if e.code == "inference_cancelled" else "busy", reason=e.code)
     except InferenceError as e:
-        return done("failed", e.code)
+        return done(error_state(e), e.code)
     return done("complete", draft=draft)
+
+
+class CancelView(Contract):
+    request_id: str
+    cancelled: int  # calls of this request that were queued or running
+
+
+@router.post("/inference/requests/{request_id}/cancel")
+def cancel_inference_request(request_id: str, request: Request, who: Reader) -> CancelView:
+    """Cancel the caller's own interactive model request (sent with the Inference-Request-Id header). Calls of
+    other users are never touched; an unknown or finished id cancels nothing."""
+    return CancelView(request_id=request_id, cancelled=_scheduler(request).cancel_request(who.user_id, request_id))
+
+
+# Usage -----------------------------------------------------------------------------------------------------
+
+class InferenceBudgetView(Contract):
+    tokens: int | None  # None: no token budget in the plan
+    requests: int | None  # None: no model-request budget
+    tokens_remaining: int | None
+    requests_remaining: int | None
+
+
+class UsageView(Contract):
+    job_id: str
+    totals: Counters  # measured; unmeasured_requests answered without token counts
+    routes: tuple[RouteSpend, ...]
+    budget: InferenceBudgetView
+
+
+@router.get("/investigations/{job_id}/usage")
+def inference_usage(job_id: str, conn: Conn, who: Reader) -> UsageView:
+    """Measured inference spend of the job (background and interactive, every attempt, durable across resumes)
+    per route: requests, input/output tokens, tool calls, model time and unmeasured responses."""
+    row = load_in_scope(conn, who, "job", job_id)
+    totals, routes = read_spend(conn, job_id)
+    b = JobBudget.from_plan(RunPlan.model_validate_json(row["plan_json"]))
+    return UsageView(job_id=job_id, totals=totals, routes=routes, budget=InferenceBudgetView(
+        tokens=b.tokens, requests=b.requests,
+        tokens_remaining=None if b.tokens is None else max(b.tokens - totals.tokens, 0),
+        requests_remaining=None if b.requests is None else max(b.requests - totals.requests, 0)))
 
 
 # Findings --------------------------------------------------------------------------------------------------
@@ -436,3 +509,140 @@ def finding_evidence(fid: str, request: Request, conn: Conn, who: Evidence,
                                  event=v.event))
     return EvidenceTrail(finding_id=fid, version=f.finding.version, job_id=f.job_id, total=len(refs), offset=offset,
                          items=tuple(items))
+
+
+# Coverage policy, exploration and sequences (08B) ----------------------------------------------------------
+
+@router.get("/investigations/{job_id}/coverage-policy")
+def coverage_policy(job_id: str, request: Request, conn: Conn, who: Reader) -> CoverageReport:
+    """The job's coverage policy (survey, deep, exhaustive or custom) and, per stage, units eligible (None when
+    unknown), processed, sampled (method and seed) and skipped by reason. `label` is exhaustive only when every
+    declared machine stage processed all accessible units of a complete job under the exhaustive policy; otherwise
+    partial with `reasons`. Model review is counted apart from machine processing (`model_review` vs `machine`)."""
+    row = load_in_scope(conn, who, "job", job_id)
+    _require_discovery(request)
+    cfg = getattr(request.app.state, "discovery_config", None)
+    return coverage_report(conn, job_id, RunPlan.model_validate_json(row["plan_json"]), row["state"], cfg,
+                           semantic_availability(conn).reason)
+
+
+class ExplorationItem(Contract):
+    window: ExplorationWindow
+    review: ReviewView
+
+
+class ExplorationView(Contract):
+    job_id: str
+    state: Literal["available", "not_drawn", "exploration_unset", "config_unset"]
+    sample: ExplorationSample | None = None  # method, seed, strata and denominators
+    windows: tuple[ExplorationItem, ...] = ()
+
+
+def _exploration_view(request: Request, conn: sqlite3.Connection, job_id: str) -> ExplorationView:
+    cfg = getattr(request.app.state, "discovery_config", None)
+    if cfg is None:
+        return ExplorationView(job_id=job_id, state="config_unset")
+    if cfg.coverage is None or cfg.coverage.exploration is None:
+        return ExplorationView(job_id=job_id, state="exploration_unset")
+    sample = load_record(conn, job_id, "exploration", ExplorationSample)
+    if sample is None:
+        return ExplorationView(job_id=job_id, state="not_drawn")
+    reviews = load_reviews(conn, job_id)
+    bound = sample.config.review_max if cfg.review is not None else 0
+
+    def view(i: int, w: ExplorationWindow) -> ReviewView:
+        if (r := reviews.get(w.window_id)) is not None:
+            return ReviewView(state=r.state, reason=r.reason, draft=r.draft, reviewed_at=r.reviewed_at)
+        if cfg.review is None:
+            return ReviewView(state="unavailable", reason="review_unset")
+        return ReviewView(state="not_requested" if i < bound else "outside_review_bound")
+
+    return ExplorationView(job_id=job_id, state="available", sample=sample, windows=tuple(
+        ExplorationItem(window=w, review=view(i, w)) for i, w in enumerate(sample.windows)))
+
+
+@router.get("/investigations/{job_id}/exploration")
+def exploration(job_id: str, request: Request, conn: Conn, who: Reader) -> ExplorationView:
+    """The recorded exploration sample: ordinary-looking examined periods outside every candidate window, drawn
+    under the recorded policy (method, seed, strata, denominators), each with its model review state. Results are
+    labeled exploration, never candidate, and expire with the run."""
+    load_in_scope(conn, who, "job", job_id)
+    _require_discovery(request)
+    return _exploration_view(request, conn, job_id)
+
+
+@router.post("/investigations/{job_id}/exploration")
+def draw_exploration(job_id: str, request: Request, conn: Conn, who: Writer) -> ExplorationView:
+    """Draw (or redraw, deterministically) and record the exploration sample from the job's current data. No model
+    call: sampled windows are reviewed by the background pass within the review bound."""
+    row = load_in_scope(conn, who, "job", job_id, action="discovery.exploration")
+    _require_discovery(request)
+    cfg = getattr(request.app.state, "discovery_config", None)
+    if cfg is not None:
+        record_in(conn, job_id, RunPlan.model_validate_json(row["plan_json"]), cfg)
+        audit(conn, who.user_id, "discovery.exploration", "job", job_id, "drawn")
+    return _exploration_view(request, conn, job_id)
+
+
+class SequencesView(Contract):
+    job_id: str
+    state: Literal["available", "not_run", "sequences_unset", "config_unset"]
+    run: SequenceRun | None = None
+
+
+@router.get("/investigations/{job_id}/sequences")
+def sequences(job_id: str, request: Request, conn: Conn, who: Reader) -> SequencesView:
+    """Stored sequence mining of the job: per subject, rare ordered action n-grams relative to its own mined days
+    (support counts, days and a few event references), with the day selection and per-day read states."""
+    load_in_scope(conn, who, "job", job_id)
+    _require_discovery(request)
+    cfg = getattr(request.app.state, "discovery_config", None)
+    if cfg is None:
+        return SequencesView(job_id=job_id, state="config_unset")
+    run = load_record(conn, job_id, "sequences", SequenceRun)
+    if run is not None:
+        return SequencesView(job_id=job_id, state="available", run=run)
+    unset = cfg.coverage is None or cfg.coverage.sequences is None
+    return SequencesView(job_id=job_id, state="sequences_unset" if unset else "not_run")
+
+
+@router.post("/investigations/{job_id}/sequences")
+def mine_sequences(job_id: str, request: Request, conn: Conn, who: Writer) -> SequencesView:
+    """Mine the job's covered days (bounded: max_days, max_events_per_day; candidate and exploration days first when
+    the eligible days do not fit) by reading events live within the frozen scope. Only action tokens, counts, days
+    and event references are stored, expiring with the run."""
+    if "evidence.read" not in who.permissions:
+        raise ApiError(403, "forbidden", "permission required", {"permission": "evidence.read"})
+    row = load_in_scope(conn, who, "job", job_id, action="discovery.sequences")
+    _require_discovery(request)
+    cfg = getattr(request.app.state, "discovery_config", None)
+    if cfg is None or cfg.coverage is None or cfg.coverage.sequences is None:
+        raise ApiError(409, "sequences_unset", "sequence mining is not configured")
+    seq = cfg.coverage.sequences
+    plan = RunPlan.model_validate_json(row["plan_json"])
+    _, candidates = load_candidates(conn, job_id, cfg)
+    sample = load_record(conn, job_id, "exploration", ExplorationSample)
+    first = [c.period.start.date() + timedelta(days=i) for c in candidates
+             for i in range((c.period.end - c.period.start).days)]
+    first += [w.period.start.date() for w in (sample.windows if sample else ())]
+    selection = select_days(eligible_days(conn, job_id), first, plan.run_id, seq)
+    directory = getattr(request.app.state, "identity_directory", None)
+    try:
+        scope = open_scope(conn, plan, row["case_id"], request.app.state.settings,
+                           factory=request.app.state.adapter_factory, directory=directory, job_id=job_id)
+    except ScopeDenied as e:
+        raise runs._deny(conn, who, "discovery.sequences", plan.scope_ref, e.code) from None
+    except SourceUnavailable as e:
+        raise ApiError(424, e.code, "a source of this run is unavailable") from None
+    conn.commit()  # no write lock is held while sources are read
+
+    async def session() -> SequenceRun:
+        try:
+            return await mine_job(conn, plan, scope, job_id, selection, seq, directory)
+        finally:
+            await scope.release()
+
+    run = asyncio.run(session())
+    save_record(conn, job_id, "sequences", run)
+    audit(conn, who.user_id, "discovery.sequences", "job", job_id, "mined")
+    return SequencesView(job_id=job_id, state="available", run=run)

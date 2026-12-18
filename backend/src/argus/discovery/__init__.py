@@ -4,6 +4,10 @@
     draft = await review(inference, scope, candidate, config)                             # 07B scoped session
     save_finding(conn, ...) / load_finding(conn, ...) / new_version(conn, ...)            # refs + metadata only
 
+08B: coverage policies and per-stage accounting (coverage), bounded exploration of ordinary-looking periods
+(exploration), sequence mining (sequences) and optional semantic retrieval (semantic; unavailable without an approved
+embedding route).
+
 Candidates and model reviews are temporary: computed from job-scoped deviations and stored job-scoped
 (expiring with the run's checkpoints). Only analyst-selected findings persist. Discovery never publishes:
 `may_publish` is False for every discovery basis.

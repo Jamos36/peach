@@ -3,6 +3,7 @@ import { Route, Routes, useLocation, useParams } from "react-router";
 import type { IconName } from "./components/Icon";
 import { findModule, owningModule, useModules } from "./modules";
 import { Diagnostics } from "./pages/Diagnostics";
+import { FindingDetail, FindingsList } from "./pages/Findings";
 import { InvestigationDetail, InvestigationsList } from "./pages/Investigation";
 import { Models } from "./pages/Models";
 import { ModulesPage } from "./pages/Modules";
@@ -46,7 +47,8 @@ export const ROUTES: RouteDef[] = [
   { path: "/investigations/:jobId", module: "core", label: "Investigation", icon: "investigations", element: <InvestigationDetail /> },
   { path: "/selections", module: "core", label: "Selections", icon: "cases", nav: "work", element: <SelectionsList /> },
   { path: "/selections/:selectionId", module: "core", label: "Selection", icon: "cases", element: <SelectionDetail /> },
-  { path: "/findings", module: "core", label: "Findings", icon: "findings", nav: "work", element: records("findings") },
+  { path: "/findings", module: "core", label: "Findings", icon: "findings", nav: "work", element: <FindingsList /> },
+  { path: "/findings/:findingId", module: "core", label: "Finding", icon: "findings", element: <FindingDetail /> },
   { path: "/alerts", module: "alerts", label: "Alerts", icon: "alerts", nav: "work", element: records("alerts") },
   { path: "/cases", module: "core", label: "Cases", icon: "cases", nav: "work", element: records("cases") },
   { path: "/analytics", module: "analytics", label: "Analytics", icon: "module", nav: "analysis", element: moduleView("analytics", "Analytics") },

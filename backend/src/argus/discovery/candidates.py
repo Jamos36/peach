@@ -30,6 +30,8 @@ from argus.contracts import Comparison, Contract, Interval
 from argus.identity.frames import lineage_root
 from argus.inference.scoped import SessionLimits
 
+from .coverage import CoverageConfig
+
 
 class DiscoveryConfig(Contract):
     """Site configuration (P-007: no defaults; tests set explicit values)."""
@@ -41,6 +43,7 @@ class DiscoveryConfig(Contract):
     review_top_k: NonNegativeInt  # candidates (by rank) a model may review; 0 = none
     review_context_days: NonNegativeInt  # days on each side of the window inside the model's evidence scope
     review: SessionLimits | None = None  # None: model review is not configured
+    coverage: CoverageConfig | None = None  # 08B optional stages (exploration, sequences, custom stage list)
 
 
 class Signal(Contract):
@@ -203,6 +206,13 @@ def _order(c: Candidate) -> tuple:
 def rank(job_id: str, deviations: Iterable[Deviation], change_points: Iterable[ChangePoint], cfg: DiscoveryConfig,
          *, derived_from: Mapping[str, str]) -> tuple[Candidate, ...]:
     """Ranked candidate windows (at most cfg.max_candidates). An empty tuple is a valid result."""
+    out = windows(job_id, deviations, change_points, cfg, derived_from=derived_from)
+    return tuple(c.model_copy(update={"rank": i}) for i, c in enumerate(out[:cfg.max_candidates], 1))
+
+
+def windows(job_id: str, deviations: Iterable[Deviation], change_points: Iterable[ChangePoint], cfg: DiscoveryConfig,
+            *, derived_from: Mapping[str, str]) -> list[Candidate]:
+    """Every candidate window in rank order, before the max_candidates bound (ranks not yet assigned)."""
     signals: dict[str, list[Signal]] = defaultdict(list)
     gaps: dict[str, set[tuple[str, date, str | None]]] = defaultdict(set)
     for d in deviations:
@@ -225,4 +235,4 @@ def rank(job_id: str, deviations: Iterable[Deviation], change_points: Iterable[C
                          key=lambda g: (g.day, g.source_id, g.reason or ""))
             out.append(_window(job_id, subject, lo, hi, inside, cps, gap, derived_from))
     out.sort(key=_order)
-    return tuple(c.model_copy(update={"rank": i}) for i, c in enumerate(out[:cfg.max_candidates], 1))
+    return out

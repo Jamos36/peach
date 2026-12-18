@@ -353,9 +353,9 @@ class Scheduler:
             if call.job_id is not None and call.job_id in self._cancelled_jobs:
                 raise InferenceCancelled()
             p = self._state(provider, self._clock())
-            if call.priority == "background":
-                if sum(w.call.priority == "background" for w in p.waiting) >= provider.max_queued:
-                    raise InferenceQueueFull()
+            if call.priority == "background" and \
+                    sum(w.call.priority == "background" for w in p.waiting) >= provider.max_queued:
+                raise InferenceQueueFull()
             w = _Waiter(next(self._seq), provider.id, call, asyncio.get_running_loop(), asyncio.current_task(),
                         asyncio.Event())
             p.waiting.append(w)
@@ -445,6 +445,30 @@ class Scheduler:
             await asyncio.gather(waiter, sleeper, return_exceptions=True)
 
 
+def run_for_job[T](scheduler: Scheduler, job_id: str, stop_requested: Callable[[], bool],
+                   main: Callable[[], Awaitable[T]], *, poll_seconds: float) -> T:
+    """Run `main()` on a new event loop (worker thread) while polling `stop_requested` (e.g. JobContext.cancelled:
+    cancel, worker stop or lost lease) every poll_seconds; on a stop the job's queued and running calls are
+    cancelled through the scheduler and `main` sees InferenceCancelled. Reopens the job first (a resumed attempt)."""
+
+    async def go() -> T:
+        scheduler.reopen_job(job_id)
+        task = asyncio.ensure_future(main())
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=poll_seconds)
+                if done:
+                    return task.result()
+                if await asyncio.to_thread(stop_requested):
+                    scheduler.cancel_job(job_id)
+                    await asyncio.wait({task})  # it ends with InferenceCancelled or its own result
+                    return task.result()
+        finally:
+            scheduler.reopen_job(job_id)  # nothing of this attempt is left running
+
+    return asyncio.run(go())
+
+
 _shared: Scheduler | None = None
 _shared_lock = threading.Lock()
 
@@ -459,4 +483,4 @@ def shared() -> Scheduler:
 
 
 __all__ = ["COUNTERS", "INTERACTIVE", "CallContext", "Counters", "Grant", "InferenceError", "JobBudget",
-           "RouteSpend", "Scheduler", "UsageLedger", "read_spend", "shared"]
+           "RouteSpend", "Scheduler", "UsageLedger", "read_spend", "run_for_job", "shared"]

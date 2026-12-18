@@ -14,10 +14,16 @@ GET /api/v1/investigations/{job_id}/deviations.
     result.change_points / result.context / result.deviations (records with context and hints)
     compare(series_records, anchor_day, before_days, after_days, context) -> BeforeAfter
 Stored: GET /api/v1/investigations/{job_id}/changes and /compare.
+
+06C (config.cohorts set, optional): behavior-derived peer sets from the same run's subjects and peer context beside
+each individual value (never in it):
+    result = peer_context(analysis, config.cohorts)   # CohortResult(peer_sets, comparisons)
+Stored: GET /api/v1/investigations/{job_id}/peers.
 """
 
 from .baseline import Z_SCALE, Analysis, analyze_features, baselines, deviations
 from .changes import ChangeInputs, ChangeResult, compare, detect
+from .cohorts import CohortResult, Peer, PeerComparison, PeerGap, PeerLabel, PeerSet, peer_context
 from .daily import daily_values, day_coverage, source_days
 from .records import (
     UNCLASSIFIED,
@@ -26,6 +32,7 @@ from .records import (
     BeforeAfter,
     ChangeConfig,
     ChangePoint,
+    CohortConfig,
     ContextEntry,
     ContextKind,
     Deviation,
@@ -53,6 +60,8 @@ __all__ = [
     "ChangeInputs",
     "ChangePoint",
     "ChangeResult",
+    "CohortConfig",
+    "CohortResult",
     "ContextEntry",
     "ContextKind",
     "Deviation",
@@ -60,6 +69,11 @@ __all__ = [
     "GapDay",
     "Hint",
     "Label",
+    "Peer",
+    "PeerComparison",
+    "PeerGap",
+    "PeerLabel",
+    "PeerSet",
     "SeasonalCalendar",
     "WindowStats",
     "WorkloadRecord",
@@ -72,6 +86,7 @@ __all__ = [
     "detect",
     "deviations",
     "normalize_application",
+    "peer_context",
     "source_days",
     "with_analysis",
 ]

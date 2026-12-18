@@ -11,10 +11,12 @@ from starlette.exceptions import HTTPException
 from argus.api import (
     access,
     analytics_routes,
+    correlation_routes,
     discovery_routes,
     install_error_handlers,
     investigations,
     routes,
+    run_control,
     runs,
     scopes,
     selections,
@@ -91,6 +93,8 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
     app.state.runners = build_runners(settings, app.state.db, binder, directory=directory)
     # 08A discovery site configuration (approved file, no defaults); None reports config_unset.
     app.state.discovery_config = load_discovery_config(settings)
+    # 09A correlation site configuration (approved file, no defaults); None reports config_unset.
+    app.state.correlation_config = correlation_routes.load_correlation_config(settings)
 
     def configured() -> bool:
         if not app.state.configured:
@@ -110,7 +114,7 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
     install_error_handlers(app)
     # runs before investigations: its fixed paths (/investigations/sources) precede /investigations/{job_id}.
     for module in (routes, access, scopes, runs, investigations, settings_routes, analytics_routes,
-                   discovery_routes, selections, timeline_routes):
+                   discovery_routes, correlation_routes, selections, timeline_routes, run_control):
         app.include_router(module.router)
     dist = settings.frontend_dist
     if dist is not None and (Path(dist) / "index.html").is_file():

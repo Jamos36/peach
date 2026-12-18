@@ -11,7 +11,7 @@ import { Result, useLoad, type Load } from "../../components/Load";
 import { Chip, ErrorText } from "../../components/ui";
 import { EvidenceDrawer, type DrawerTarget } from "./EvidenceDrawer";
 import {
-  COVERAGE_TEXT, daysOf, deviationIndex, deviationText, examinedText, HINT_TEXT, seriesOptions, zoom, type ViewRange,
+  COVERAGE_TEXT, daysOf, deviationIndex, deviationText, examinedText, HINT_TEXT, isGap, seriesOptions, zoom, type ViewRange,
 } from "./model";
 import { periodText, RankedPeriods } from "./RankedPeriods";
 import { TimelineChart } from "./TimelineChart";
@@ -37,7 +37,7 @@ function LoadNote({ what, load }: { what: string; load: Load<unknown> }) {
   return <li><strong>{what}:</strong> <span className="error-text"><ErrorText error={e} /></span></li>;
 }
 
-export function TimelineTab({ run }: { run: Investigation }) {
+export function TimelineTab({ run, initialSubject }: { run: Investigation; initialSubject?: string }) {
   const job = run.job_id;
   const [timeline, retry] = useLoad(useCallback((s: AbortSignal) => analysis.timeline(job, s), [job]));
   const [devs] = useLoad(useCallback((s: AbortSignal) => analysis.deviations(job, s), [job]));
@@ -47,13 +47,14 @@ export function TimelineTab({ run }: { run: Investigation }) {
     <Result load={timeline} retry={retry}>
       {(t) => t.state === "expired"
         ? <p className="notice notice-muted" role="status">The run's retained daily counts have expired under the retention policy; the timeline can no longer be drawn.</p>
-        : <Timeline run={run} t={t} devs={devs} changes={changes} cands={cands} />}
+        : <Timeline run={run} t={t} devs={devs} changes={changes} cands={cands} initialSubject={initialSubject} />}
     </Result>
   );
 }
 
-function Timeline({ run, t, devs, changes, cands }: {
+function Timeline({ run, t, devs, changes, cands, initialSubject }: {
   run: Investigation; t: TimelineView; devs: Load<DeviationsView>; changes: Load<ChangesView>; cands: Load<CandidatesView>;
+  initialSubject?: string;
 }) {
   const axis = useMemo(() => daysOf(t.interval.start, t.interval.end), [t.interval.start, t.interval.end]);
   const n = axis.length;
@@ -71,8 +72,10 @@ function Timeline({ run, t, devs, changes, cands }: {
   } : null;
   const candidates = candView?.state === "available" ? candView.candidates : [];
 
-  const subjects = useMemo(() => [...new Set([...deviations.map((d) => d.subject_ref), ...candidates.map((c) => c.candidate.subject_ref)])], [deviations, candidates]);
-  const [subject, setSubject] = useState<string | null>(null);
+  // 05C: a subject opened from the run's progress table is offered even before its analysis exists
+  const subjects = useMemo(() => [...new Set([...(initialSubject ? [initialSubject] : []), ...deviations.map((d) => d.subject_ref),
+                                              ...candidates.map((c) => c.candidate.subject_ref)])], [initialSubject, deviations, candidates]);
+  const [subject, setSubject] = useState<string | null>(initialSubject ?? null);
   const subj = subject ?? subjects[0] ?? null;
   const options = useMemo(() => seriesOptions(deviations), [deviations]);
   const [seriesChoice, setSeries] = useState<string | null>(null);
@@ -215,17 +218,22 @@ function DayTable({ axis, sources, days, devs, series, changes, candidates, onOp
 }) {
   const rows: Row[] = sources.flatMap((s) => axis.map((d) => ({ key: `${s}|${d}`, day: d, source: s })));
   const rankOn = (day: string) => candidates.filter((c) => daysOf(c.candidate.period.start, c.candidate.period.end).includes(day)).map((c) => `#${c.candidate.rank}`).join(" ");
+  const changeOn = (r: Row) => changes.filter((c) => c.day === r.day && c.source_id === r.source)
+    .map((c) => `${c.feature}${c.key ? `:${c.key}` : ""} ${HINT_TEXT[c.classification_hint]}`).join("; ");
   const columns: Column<Row>[] = [
     { key: "day", header: "Day (UTC)", value: (r) => r.day, render: (r) => <span className="nowrap">{r.day}</span> },
     { key: "source", header: "Source", value: (r) => r.source },
     { key: "coverage", header: "Coverage", value: (r) => days.get(r.key)?.state ?? null,
       render: (r) => { const d = days.get(r.key); return d ? <Chip tone={d.state === "examined" ? "ok" : d.state === "incomplete" ? "warn" : "danger"}>{COVERAGE_TEXT[d.state]}</Chip> : <span className="unknown">not reported</span>; } },
-    { key: "events", header: "Events", numeric: true, value: (r) => days.get(r.key)?.events ?? null },
-    { key: "how", header: "Examined by", value: (r) => { const d = days.get(r.key); return d ? examinedText(d) : null; } },
-    { key: "dev", header: `Deviation (${series})`, value: (r) => { const v = devs.get(r.key); return v ? deviationText(v) : null; } },
-    { key: "change", header: "Change point", value: (r) => changes.filter((c) => c.day === r.day && c.source_id === r.source).map((c) => `${c.feature}${c.key ? `:${c.key}` : ""} ${HINT_TEXT[c.classification_hint]}`).join("; ") || null },
-    { key: "rank", header: "Ranked window", value: (r) => rankOn(r.day) || null },
-    { key: "open", header: "Events", value: () => null, render: (r) => <button type="button" className="link-button" onClick={() => onOpenDay(r.day)}>Open {r.day}</button> },
+    { key: "events", header: "Events", numeric: true, value: (r) => days.get(r.key)?.events ?? null,
+      render: (r) => { const d = days.get(r.key); return d?.events ?? <span className="unknown">{d && isGap(d) ? "gap" : "unknown"}</span>; } },
+    { key: "how", header: "Examined by", value: (r) => { const d = days.get(r.key); return d ? examinedText(d) : null; },
+      render: (r) => { const d = days.get(r.key); return (d && examinedText(d)) ?? <span className="unknown">{d && isGap(d) ? "not examined" : "not recorded"}</span>; } },
+    { key: "dev", header: `Deviation (${series})`, value: (r) => { const v = devs.get(r.key); return v ? deviationText(v) : null; },
+      render: (r) => { const v = devs.get(r.key); return v ? deviationText(v) : <span className="muted">none stored</span>; } },
+    { key: "change", header: "Change point", value: (r) => changeOn(r) || null, render: (r) => changeOn(r) || <span className="muted">none</span> },
+    { key: "rank", header: "Ranked window", value: (r) => rankOn(r.day) || null, render: (r) => rankOn(r.day) || <span className="muted">none</span> },
+    { key: "open", header: "Source events", value: () => null, render: (r) => <button type="button" className="link-button" onClick={() => onOpenDay(r.day)}>Open {r.day}</button> },
   ];
   return (
     <DataTable caption="Daily timeline (table view of the chart)" columns={columns} rows={rows} rowKey={(r) => r.key}

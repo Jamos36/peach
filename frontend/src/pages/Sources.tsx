@@ -7,11 +7,12 @@ import {
   type OptionValue,
   type SecretReferences,
   type SourceConfig,
+  type SourceContact,
   type SourceView,
 } from "../api/client";
 import { DataTable, type Column } from "../components/DataTable";
 import { Result, useLoad, type Load } from "../components/Load";
-import { CheckChips, ConnectionChip, EmptyState, ErrorText, Page, SecretRef, StatusBadge } from "../components/ui";
+import { CheckChips, Chip, ConnectionChip, EmptyState, ErrorText, formatTime, Page, SecretRef, StatusBadge } from "../components/ui";
 import { sourceModules, STATUS_LABEL, useModules } from "../modules";
 
 const TYPE_COLUMNS: Column<ModuleState>[] = [
@@ -21,6 +22,21 @@ const TYPE_COLUMNS: Column<ModuleState>[] = [
   { key: "analyses", header: "Retrieval", value: (m) => m.analyses.join(", ") || null },
   { key: "reason", header: "Reason", value: (m) => m.reason },
 ];
+
+/** Last success and last failure from tests and runs. A failure keeps the last successful date visible. */
+export function ContactCell({ contact: c }: { contact?: SourceContact }) {
+  if (!c || (!c.last_success_at && !c.last_failure_at)) return <Chip tone="off">No contact recorded</Chip>;
+  const failing = c.last_failure_at !== null && (c.last_success_at === null || c.last_failure_at >= c.last_success_at);
+  return (
+    <span className="chip-row">
+      {failing && <Chip tone="danger">Disconnected: {c.last_failure_code}</Chip>}
+      <span className="chip-note">
+        {c.last_success_at ? <>Last success {formatTime(c.last_success_at)}</> : <>Never succeeded</>}
+        {c.last_failure_at && !failing && <>; last failure {formatTime(c.last_failure_at)} ({c.last_failure_code})</>}
+      </span>
+    </span>
+  );
+}
 
 function sourceColumns(actions?: (v: SourceView) => ReactNode): Column<SourceView>[] {
   const cols: Column<SourceView>[] = [
@@ -32,6 +48,8 @@ function sourceColumns(actions?: (v: SourceView) => ReactNode): Column<SourceVie
       render: (v) => <SecretRef name={v.config.secret_ref} state={v.secret} /> },
     { key: "connection", header: "Connection", value: (v) => v.connection.state,
       render: (v) => <ConnectionChip connection={v.connection} /> },
+    { key: "contact", header: "Last contact", value: (v) => v.contact?.last_success_at ?? null,
+      render: (v) => <ContactCell contact={v.contact} /> },
     { key: "checks", header: "Configuration checks", value: (v) => v.checks.map((c) => c.code).join(" ") || null,
       render: (v) => <CheckChips checks={v.checks} /> },
   ];

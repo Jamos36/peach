@@ -14,16 +14,23 @@ pipeline found:
 Counts are null in features unless the state is `examined`. Windows the source failed (`failed`,
 `unauthorized` or an adapter exception) are recorded as gaps in features and are not committed, so a resume
 retries them; the run then ends `partial`. Checkpoint metadata holds counts and flags only.
+
+Retention (04D): when the adapter reports a retention floor (optional `retention_floor(request)`, else
+`capabilities().retention_start`), the part of the plan before it is committed as `absent` with reason
+`before_retention` (events null, never zero) and is not requested from the source; the run ends `partial`.
+Every window outcome also updates the source's contact status (last success, or last failure code).
 """
 
 import asyncio
 import contextlib
+import re
 import shutil
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 import polars as pl
 
@@ -52,7 +59,7 @@ from argus.worker import (
 )
 
 from .buffer import WindowBuffer
-from .features import ACTION_DAYS, PROCESS_COUNTS, PROCESS_DAYS, SUBJECT_DAYS, write_window
+from .features import ACTION_DAYS, PROCESS_COUNTS, PROCESS_DAYS, SUBJECT_DAYS, subject_coverage, write_window
 from .schema import to_frame
 from .throttle import ThrottlePolicy
 
@@ -62,6 +69,31 @@ _S = CoverageState
 # worst first; a window's state per subject is the worst one observed
 _RANK = [_S.failed, _S.unauthorized, _S.truncated, _S.unknown, _S.absent, _S.sampled, _S.available, _S.examined]
 _FAILED = {_S.failed, _S.unauthorized}
+BEFORE_RETENTION = "before_retention"
+_CODE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+
+@runtime_checkable
+class SupportsRetentionFloor(Protocol):
+    """Optional adapter method (04D).
+
+    `retention_floor(request)` returns the timestamp of the earliest record the source still holds (UTC), for
+    the request's source and tenant but regardless of its subjects and interval, or None when unknown (e.g. an
+    empty source). It reads one aggregate value (a MIN), never record values, and raises on source errors
+    (treated as unknown). Days before the floor are `absent` (`before_retention`), never zero.
+    Implemented: sql (MIN over the approved view), elastic (min aggregation over the configured indices).
+    Absent (unknown): splunk, rest, and file_export (an export's first row is not a retention boundary: a
+    subject-scoped export starts at the subject's first activity, so inferring a floor would turn true zero
+    days into absent ones; the export's covered period must be declared and checked at the site).
+    """
+
+    async def retention_floor(self, request: SourceRequest) -> datetime | None: ...
+
+
+def error_code(e: BaseException) -> str:
+    """Payload-free code of a source failure: the adapter's own code when it has a safe one, else the class name."""
+    code = getattr(e, "code", None)
+    return code if isinstance(code, str) and _CODE.match(code) else type(e).__name__
 
 
 @dataclass(frozen=True)
@@ -83,6 +115,18 @@ Binder = Callable[[JobContext, str], SourceBinding]
 def unbound(ctx: JobContext, source_id: str) -> SourceBinding:
     """Default binder: the plan carries a scope reference, not resolved subjects or adapter inputs (05A)."""
     raise JobFailed("adapter_unavailable")
+
+
+def bind(ctx: JobContext, binder: Binder, source_id: str) -> SourceBinding:
+    """binder(ctx, source_id); a binding failure caused by the source (e.g. its export cannot be staged) is
+    recorded as a contact failure before it propagates. JobStop (budget, quota, pause) is not a source failure."""
+    try:
+        return binder(ctx, source_id)
+    except JobStop:
+        raise
+    except Exception as e:
+        ctx.record_source_contact(source_id, error_code(e))
+        raise
 
 
 def day_windows(interval: Interval, source_id: str) -> list[Window]:
@@ -225,6 +269,7 @@ class WindowScan:
     failed: bool  # the source failed: a gap, never committed
     gaps: int  # subject-days not examined
     meta: dict[str, int | float | bool | None]  # checkpoint counts
+    error_code: str | None = None  # payload-free failure code when failed (source status)
 
 
 def row_budget(ctx: JobContext) -> Budgets:
@@ -250,6 +295,7 @@ def scan_window(ctx: JobContext, binding: SourceBinding, w: Window, spill_name: 
                        quota_bytes)
     tally = _Tally(binding.subject_refs)
     procs = _Processes()
+    raised: str | None = None
     try:
         try:
             asyncio.run(_stream(ctx, binding, request, w, buf, tally, batch_rows, hooks, procs))
@@ -261,6 +307,7 @@ def scan_window(ctx: JobContext, binding: SourceBinding, w: Window, spill_name: 
             raise
         except Exception as e:  # noqa: BLE001 - a source failure is a gap; only the type name is logged
             ctx.log("pipeline.window_failed", error_type=type(e).__name__)
+            raised = error_code(e)
             tally.mark(None, _S.failed, "source_error")
             if hooks.on_error is not None:
                 hooks.on_error(e)
@@ -277,26 +324,86 @@ def scan_window(ctx: JobContext, binding: SourceBinding, w: Window, spill_name: 
     meta = {"events": int(counts["events"].sum()), "invalid_rows": tally.invalid.total(),
             "source_rejected": tally.source_rejected, "subjects": len(binding.subject_refs),
             "subjects_incomplete": gaps, "truncated": tally.truncated, "spilled": buf.spilled}
-    return WindowScan(subject_days, action_days, process_days, any(st in _FAILED for st, _ in tally.state.values()), gaps, meta)
+    failures = [(st, why) for st, why in tally.state.values() if st in _FAILED]
+    code = raised or next((why if why and _CODE.match(why) else st.value for st, why in failures), None)
+    return WindowScan(subject_days, action_days, process_days, bool(failures), gaps, meta,
+                      code if failures else None)
+
+
+def retention_floor(ctx: JobContext, binding: SourceBinding, source_id: str,
+                    call: Callable[[Callable[[], Awaitable[datetime | None]]], datetime | None] | None = None
+                    ) -> datetime | None:
+    """The source's retention floor for this run's scope, or None (unsupported, unknown or failed: logged and
+    recorded as a contact failure). `call` runs the adapter call (the planner passes its budgeted, throttled
+    caller); by default it runs directly."""
+    floor = getattr(binding.adapter, "retention_floor", None)
+    if not callable(floor):
+        caps = getattr(binding.adapter, "capabilities", None)
+        return caps().retention_start if callable(caps) else None
+    request = SourceRequest(run_id=ctx.run_id, source_id=source_id, subject_refs=binding.subject_refs,
+                            tenant=binding.tenant, fields=binding.fields, interval=ctx.plan.interval)
+    try:
+        if call is None:
+            ctx.spend("source_requests", 1)
+        value = call(lambda: floor(request)) if call is not None else asyncio.run(floor(request))
+    except JobStop:
+        raise
+    except Exception as e:  # noqa: BLE001 - an unreadable floor is unknown retention
+        ctx.log("pipeline.retention_floor_failed", error_type=type(e).__name__)
+        ctx.record_source_contact(source_id, error_code(e))
+        return None
+    ctx.record_source_contact(source_id)
+    return value
+
+
+def split_at(windows: list[Window], floor: datetime | None) -> list[Window]:
+    """Windows with the one straddling `floor` cut in two at it."""
+    if floor is None:
+        return windows
+    out = []
+    for w in windows:
+        if w.start < floor < w.end:
+            out += [Window(w.source_id, w.start, floor), Window(w.source_id, floor, w.end)]
+        else:
+            out.append(w)
+    return out
+
+
+def commit_before_retention(ctx: JobContext, w: Window, subjects: tuple[str, ...], plan_reason: str | None = None,
+                            extra: dict | None = None) -> int:
+    """Write and commit a window before the source's retention floor: every subject `absent`, events null.
+    Returns the subject-days recorded as not examined."""
+    days = pl.DataFrame([(w.source_id, w.start, w.end, s, None, None, None, [], _S.absent.value, BEFORE_RETENTION,
+                          None, plan_reason, None) for s in subjects], schema=SUBJECT_DAYS, orient="row")
+    write_window(ctx, w, days, pl.DataFrame(schema=ACTION_DAYS))
+    ctx.commit_window(w, {"events": None, "subjects": len(subjects), "subjects_incomplete": len(subjects),
+                          "before_retention": True, **(extra or {})}, subjects=subject_coverage(days))
+    return len(subjects)
 
 
 def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, windows: list[Window],
-                   batch_rows: int, memory_bytes: int, quota_bytes: int | None = None) -> tuple[int, int]:
-    """Process uncommitted windows of one source. Returns (failed windows, incomplete subject-days)."""
+                   batch_rows: int, memory_bytes: int, quota_bytes: int | None = None,
+                   floor: datetime | None = None) -> tuple[int, int]:
+    """Process uncommitted windows of one source. Returns (failed windows, incomplete subject-days). Windows
+    ending at or before `floor` (the source's retention floor) are committed as absent without a source call."""
     failed = incomplete = 0
-    for n, w in enumerate(windows):
+    for n, w in enumerate(split_at(windows, floor)):
         ctx.raise_if_cancelled()
         if ctx.is_committed(w):
+            continue
+        if floor is not None and w.end <= floor:
+            incomplete += commit_before_retention(ctx, w, binding.subject_refs)
             continue
         budget = row_budget(ctx)
         ctx.spend("source_requests", 1)
         scan = scan_window(ctx, binding, w, f"w{n}", batch_rows, memory_bytes, budget, quota_bytes=quota_bytes)
         write_window(ctx, w, scan.subject_days, scan.action_days, scan.process_days)
+        ctx.record_source_contact(source_id, scan.error_code if scan.failed else None)
         if scan.failed:
             failed += 1
             continue
         incomplete += scan.gaps
-        ctx.commit_window(w, scan.meta)
+        ctx.commit_window(w, scan.meta, subjects=subject_coverage(scan.subject_days))
     return failed, incomplete
 
 
@@ -307,9 +414,15 @@ def run(ctx: JobContext, settings: Settings, binder: Binder = unbound) -> Outcom
     plan_windows = {src: day_windows(ctx.plan.interval, src) for src in ctx.plan.source_ids}
     ctx.set_windows_total(sum(len(w) for w in plan_windows.values()))
     failed = incomplete = 0
+    total = sum(len(w) for w in plan_windows.values())
     for src, windows in plan_windows.items():
-        f, g = process_source(ctx, binder(ctx, src), src, windows, batch_rows, memory_bytes,
-                              settings.scratch_quota_bytes)
+        binding = bind(ctx, binder, src)
+        floor = retention_floor(ctx, binding, src)
+        if len(split_at(windows, floor)) != len(windows):  # a day straddling the floor is two windows
+            total += 1
+            ctx.set_windows_total(total)
+        f, g = process_source(ctx, binding, src, windows, batch_rows, memory_bytes,
+                              settings.scratch_quota_bytes, floor)
         failed, incomplete = failed + f, incomplete + g
     if failed or incomplete:
         return Outcome.partial(f"{failed} windows failed and not committed; {incomplete} subject-days incomplete")

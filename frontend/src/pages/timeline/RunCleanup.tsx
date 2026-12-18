@@ -13,6 +13,8 @@ const TABLE_TEXT: Record<string, string> = {
   analytics_deviations: "Deviation summaries",
   analytics_changes: "Change points",
   analytics_context: "Context records",
+  analytics_peer_sets: "Peer sets",
+  analytics_peer_comparisons: "Peer comparisons",
   discovery_reviews: "Model reviews of ranked windows",
 };
 

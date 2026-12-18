@@ -25,6 +25,14 @@ once a budget is spent, and a detailed window whose measured aggregate count nee
 queries left is not started. Exhaustion stops that source only; the run ends `partial` and its note lists
 the remaining windows. Nothing stops silently.
 
+Retention (04D): before planning, one optional `retention_floor` call (budgeted like any source call; see
+runner.SupportsRetentionFloor) bounds the source's history. Gap parts before the floor become `retention`
+windows committed as `absent` (reason before_retention, events null, never zero) without further source calls;
+the run ends `partial` and its note counts them.
+
+Source status (04D): every source call outcome (aggregate, page stream, retention floor) updates the source's
+last success or last failure code.
+
 Throttle: binding.throttle spaces calls to the source and backs off on the source's own signals (HTTP 429/503,
 capped Retry-After); aggregate and snapshot calls retry up to max_retries after a signal, a failed detailed
 window is a gap that a resume retries.
@@ -64,12 +72,25 @@ from argus.worker import (
     register_runner,
 )
 
-from .features import ACTION_DAYS, SUBJECT_DAYS, write_window
-from .runner import Binder, PageHooks, SourceBinding, day_windows, row_budget, scan_window, unbound
+from .features import ACTION_DAYS, SUBJECT_DAYS, subject_coverage, write_window
+from .runner import (
+    BEFORE_RETENTION,
+    Binder,
+    PageHooks,
+    SourceBinding,
+    bind,
+    commit_before_retention,
+    day_windows,
+    error_code,
+    retention_floor,
+    row_budget,
+    scan_window,
+    unbound,
+)
 from .throttle import Throttle, is_backoff
 
 KIND = "investigation.planned"
-AGGREGATE, DETAILED = "aggregate", "detailed"
+AGGREGATE, DETAILED, RETENTION = "aggregate", "detailed", "retention"
 FALLBACK_REASONS = frozenset({"aggregate_unsupported", "aggregate_failed", "aggregate_incomplete"})
 MARKER_PREFIX = "snapshot:"  # checkpoint cursor of a window whose snapshot marker was recorded
 _LIST_CAP = 10
@@ -99,8 +120,9 @@ class SourceBudgetExhausted(BudgetExhausted):
 @dataclass(frozen=True)
 class PlannedWindow:
     window: Window
-    method: str  # AGGREGATE or DETAILED
-    reason: str  # aggregate_counts, aggregate_zero, nonzero_count, exhaustive (+ "_split"), or a fallback
+    method: str  # AGGREGATE, DETAILED or RETENTION (before the source's retention floor: absent, no call)
+    reason: str  # aggregate_counts, aggregate_zero, nonzero_count, exhaustive (+ "_split"), a fallback or
+    # before_retention
     expected_rows: int | None  # measured aggregate count of this window; None when unknown
     subject_counts: tuple[tuple[str, int], ...] | None = None  # aggregate windows only
     parts: int = 1  # sub-windows its gap was split into
@@ -235,6 +257,7 @@ class _Source:
     incomplete: int = 0
     _more_pages: bool = True
     quota_bytes: int | None = None  # per-job scratch quota (caps DuckDB temp files)
+    floor: datetime | None = None  # retention floor reported by the source (04D)
 
     def __post_init__(self) -> None:
         self.caps = self.binding.adapter.capabilities()
@@ -305,10 +328,23 @@ class _Source:
             self.exhausted = e.budget
         committed = [cp.window for cp in self.ctx.checkpoints(self.source_id)]
         gaps = uncovered(self.ctx.plan.interval, committed)
+        if gaps and not self.exhausted:
+            try:
+                self.floor = retention_floor(self.ctx, self.binding, self.source_id,
+                                             lambda make: self._call(make, lambda v: 0))
+            except SourceBudgetExhausted as e:
+                self.exhausted = e.budget
         for i, gap in enumerate(gaps):
             if self.exhausted:
                 self.remaining += [_fmt(g.start, g.end) for g in gaps[i:]]
                 return
+            if self.floor is not None and gap.start < self.floor:
+                cut = min(gap.end, self.floor)
+                self.planned.append(PlannedWindow(Window(self.source_id, gap.start, cut), RETENTION,
+                                                  BEFORE_RETENTION, None))
+                if gap.end <= self.floor:
+                    continue
+                gap = Interval(start=cut, end=gap.end)
             try:
                 self.planned += self._plan(gap)
             except SourceBudgetExhausted as e:
@@ -347,7 +383,11 @@ class _Source:
             raise
         except Exception as e:  # noqa: BLE001 - fall back to a detailed scan, reason recorded
             self.ctx.log("pipeline.aggregate_failed", error_type=type(e).__name__)
+            self.ctx.record_source_contact(self.source_id, error_code(e))
             return plan_gap(self.source_id, gap, mode, None, "aggregate_failed", b.max_window_rows, marker, taken)
+        failed = next((r for r in result.coverage if r.state in (CoverageState.failed, CoverageState.unauthorized)),
+                      None)
+        self.ctx.record_source_contact(self.source_id, None if failed is None else (failed.reason or failed.state))
         counts = complete_counts(result, b.subject_refs)
         return plan_gap(self.source_id, gap, mode, counts, "aggregate_incomplete", b.max_window_rows, marker,
                         taken)
@@ -372,6 +412,11 @@ class _Source:
 
     def _execute(self, n: int, pw: PlannedWindow) -> None:
         w, b = pw.window, self.binding
+        if pw.method == RETENTION:
+            self.stats["before_retention"] += 1
+            self.incomplete += commit_before_retention(self.ctx, w, b.subject_refs, pw.reason,
+                                                       {"examined_by_aggregate": False})
+            return
         changed = any(_overlaps(w, c) for c in self.changed)
         if pw.method == DETAILED and pw.expected_rows is not None and (left := self._left()) is not None:
             page_rows = min(self.batch_rows, self.caps.max_page_size or self.batch_rows)
@@ -395,7 +440,7 @@ class _Source:
                                  for s in b.subject_refs], schema=SUBJECT_DAYS, orient="row")
             write_window(self.ctx, w, days, pl.DataFrame(schema=ACTION_DAYS))
             self.ctx.commit_window(w, {"events": sum(counts.values()), "subjects": len(b.subject_refs),
-                                       "subjects_incomplete": 0, **flags}, cursor)
+                                       "subjects_incomplete": 0, **flags}, cursor, subject_coverage(days))
             return
         self.stats["detailed"] += 1
         self.stats["fallback"] += pw.reason in FALLBACK_REASONS
@@ -408,11 +453,12 @@ class _Source:
         scan = scan_window(self.ctx, b, w, f"s{self.index}w{n}", self.batch_rows, self.memory_bytes, budget,
                            hooks, snapshot=label, plan_reason=pw.reason, quota_bytes=self.quota_bytes)
         write_window(self.ctx, w, scan.subject_days, scan.action_days, scan.process_days)
+        self.ctx.record_source_contact(self.source_id, scan.error_code if scan.failed else None)
         if scan.failed:
             self.failed += 1
             return
         self.incomplete += scan.gaps
-        self.ctx.commit_window(w, {**scan.meta, **flags}, cursor)
+        self.ctx.commit_window(w, {**scan.meta, **flags}, cursor, subject_coverage(scan.subject_days))
 
     def _before_page(self) -> None:
         # a page without next_cursor was the last one: the closing fetch makes no source call
@@ -451,6 +497,9 @@ def _note(sources: list[_Source]) -> str | None:
             parts.append(f"{s.source_id}: {st['aggregate']} windows examined by aggregate counts, "
                          f"{st['detailed']} by detailed scan ({st['fallback']} without usable aggregate counts, "
                          f"{st['split']} split from dense days)")
+        if st["before_retention"]:
+            parts.append(f"{s.source_id}: {st['before_retention']} periods before the source's retention floor "
+                         f"({s.floor.isoformat(timespec='seconds') if s.floor else 'unknown'}) recorded as absent")
         if unknown := st["snapshot_unknown"] + st["snapshot_unverified"]:
             parts.append(f"{s.source_id}: snapshot unknown for {unknown} windows")
     return "; ".join(parts) or None
@@ -464,7 +513,7 @@ def run(ctx: JobContext, settings: Settings, binder: Binder = unbound, *,
     sleep = sleep or _cancellable_sleep(ctx)
     sources = []
     for i, src in enumerate(ctx.plan.source_ids):
-        binding = binder(ctx, src)
+        binding = bind(ctx, binder, src)
         s = _Source(ctx, i, src, binding, Throttle(binding.throttle, clock, sleep), batch_rows, memory_bytes,
                     quota_bytes=settings.scratch_quota_bytes)
         s.prepare()

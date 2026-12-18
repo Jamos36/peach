@@ -288,6 +288,17 @@ class SqlViewAdapter:
         n, lo, hi, last = rows[0]
         return "sql:" + config_hash([self._tag, int(n), str(lo), str(hi), str(last)])[:32]
 
+    async def retention_floor(self, request: SourceRequest) -> datetime | None:
+        """Retention floor (04D): MIN of the timestamp column over the whole approved view, as UTC. None when the
+        view is empty or the value does not parse under the mapping. Raises SqlUnavailable when the query fails."""
+        self._check(request)
+        rows, _ = await asyncio.to_thread(self.session.run, *self.t.floor())
+        value = rows[0][0] if rows else None
+        if value is None:
+            return None
+        parsed = self._mapper.timestamp(value.isoformat() if isinstance(value, datetime) else str(value))
+        return None if isinstance(parsed, str) else parsed[0]
+
     async def stream_pages(self, request: SourceRequest) -> AsyncIterator[Page]:
         """Pages ordered by (timestamp, tiebreaker) as stored in the view."""
         self._check(request)

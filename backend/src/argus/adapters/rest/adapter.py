@@ -260,7 +260,11 @@ class RestAdapter:
                         counts=PageCounts(returned=0),
                         truncated=False,
                         warnings=(self._notice(e),),
-                        coverage=coverage(request, CoverageState.failed, e.code),
+                        coverage=coverage(
+                            request,
+                            CoverageState.unauthorized if e.code == "unauthorized" else CoverageState.failed,
+                            e.code,
+                        ),
                         next_cursor=self._encode_cursor(request, pos, emitted),
                         resumable=True,
                     )

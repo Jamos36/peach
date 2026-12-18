@@ -13,11 +13,17 @@ network I/O. A task has one primary route; there is no fallback unless a provide
 the primary and only if its own data classes allow the request. Policy and configuration failures (data class,
 allowlist, trust, secret, redirect, credentials, invalid output) never fall back.
 
+Scheduling (07C, argus.inference.scheduler): every route attempt takes a slot on its provider under the call's
+CallContext (default: interactive, no job). Pass `call=CallContext.background(job_id, ledger)` for job-driven work;
+the fallback is admitted on its own provider and charged to the same job budget. Measured usage of every attempt
+(also failed ones) is recorded to the ledger.
+
 Logs carry codes, route identifiers and counts only: never prompts, outputs, response bodies or secrets.
 """
 
 import logging
 import sqlite3
+import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -40,7 +46,7 @@ from pydantic_ai.exceptions import (
     UsageLimitExceeded,
 )
 from pydantic_ai.models import Model
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.usage import RunUsage, UsageLimits
 
 from argus.contracts import Contract, ModelProvenance
 from argus.net import EgressDenied
@@ -50,12 +56,14 @@ from .clients import build_model, http_client, raise_for_status, read_key
 from .config import ModelProvider
 from .errors import (
     EgressBlocked,
+    InferenceBudgetExhausted,
     InferenceError,
     InferenceLimitExceeded,
     InvalidModelOutput,
     ModelCallFailed,
 )
 from .routing import Route, check_data_classes, load_providers, resolve_routes
+from .scheduler import INTERACTIVE, CallContext, Counters, Scheduler, shared
 
 log = logging.getLogger("argus.inference")
 
@@ -150,16 +158,19 @@ def _usage(run_usage) -> Usage:
 
 
 class Inference:
-    """Routes for the configured providers. `transport` replaces the network transport in tests only."""
+    """Routes for the configured providers. `transport` replaces the network transport in tests only;
+    `scheduler` defaults to the process-wide one."""
 
     def __init__(self, settings: Settings, providers: Iterable[ModelProvider], *,
-                 transport: httpx.AsyncBaseTransport | None = None):
+                 transport: httpx.AsyncBaseTransport | None = None, scheduler: Scheduler | None = None):
         self.settings, self.providers, self.transport = settings, tuple(providers), transport
+        self.scheduler = scheduler or shared()
 
     @classmethod
     def from_db(cls, conn: sqlite3.Connection, settings: Settings, *,
-                transport: httpx.AsyncBaseTransport | None = None) -> "Inference":
-        return cls(settings, load_providers(conn), transport=transport)
+                transport: httpx.AsyncBaseTransport | None = None,
+                scheduler: Scheduler | None = None) -> "Inference":
+        return cls(settings, load_providers(conn), transport=transport, scheduler=scheduler)
 
     def routes(self, task: str) -> tuple[Route, ...]:
         return resolve_routes(task, self.providers)
@@ -178,14 +189,16 @@ class Inference:
 
     async def run_structured[T: BaseModel](
             self, task: str, output_type: type[T], prompt_parts: Sequence[str], data_classes: Iterable[str],
-            limits: Limits, *, prompt_version: str, instructions: str | None = None) -> StructuredResult[T]:
+            limits: Limits, *, prompt_version: str, instructions: str | None = None,
+            call: CallContext = INTERACTIVE) -> StructuredResult[T]:
         agent = Agent(output_type=output_type, instructions=instructions,
                       retries={"output": limits.output_retries, "tools": limits.output_retries})
-        return await self.run_agent(task, agent, prompt_parts, data_classes, limits, prompt_version=prompt_version)
+        return await self.run_agent(task, agent, prompt_parts, data_classes, limits, prompt_version=prompt_version,
+                                    call=call)
 
     async def run_agent[T](self, task: str, agent: Agent[Any, T], prompt_parts: Sequence[str],
                            data_classes: Iterable[str], limits: Limits, *, prompt_version: str,
-                           deps: Any = None) -> StructuredResult[T]:
+                           deps: Any = None, call: CallContext = INTERACTIVE) -> StructuredResult[T]:
         """Run a caller-built agent (fixed tools, output type and validators) on the task's route, under the same
         data-class check, limits, error mapping and fallback rules as run_structured."""
         data_classes = frozenset(data_classes)
@@ -201,7 +214,7 @@ class Inference:
                          route.provider.id)
             try:
                 return await self._run_on_route(route, agent, deps, prompt_parts, limits, prompt_version,
-                                                primary_error)
+                                                primary_error, call)
             except InferenceError as exc:
                 if route.role == "fallback":
                     raise
@@ -210,19 +223,30 @@ class Inference:
         raise primary_error
 
     async def _run_on_route[T](self, route: Route, agent: Agent[Any, T], deps: Any, prompt_parts: Sequence[str],
-                               limits: Limits, prompt_version: str,
-                               primary_error: InferenceError | None) -> StructuredResult[T]:
-        usage_limits = UsageLimits(request_limit=limits.requests, tool_calls_limit=limits.tool_calls,
-                                   total_tokens_limit=limits.total_tokens)
+                               limits: Limits, prompt_version: str, primary_error: InferenceError | None,
+                               call: CallContext) -> StructuredResult[T]:
         log_fields = (route.task, route.provider.id, route.model_name, route.role)
-        try:
-            async with self.open_route(route, timeout=limits.timeout_seconds) as bound:
-                result = await agent.run(list(prompt_parts), model=bound.model, deps=deps, usage_limits=usage_limits,
-                                         timeout=limits.timeout_seconds)
-        except Exception as exc:  # noqa: BLE001 - mapped to a safe code; SDK messages may echo bodies
-            error = map_error(exc)
-            log.warning("inference.failed task=%s provider=%s model=%s route=%s code=%s", *log_fields, error.code)
-            raise error from None
+        async with self.scheduler.slot(route, call, tokens=limits.total_tokens, requests=limits.requests,
+                                       timeout=limits.timeout_seconds) as grant:
+            usage_limits = UsageLimits(request_limit=grant.requests, tool_calls_limit=limits.tool_calls,
+                                       total_tokens_limit=grant.tokens)
+            run_usage = RunUsage()
+            started = time.monotonic()
+            try:
+                async with self.open_route(route, timeout=limits.timeout_seconds) as bound:
+                    result = await agent.run(list(prompt_parts), model=bound.model, deps=deps,
+                                             usage_limits=usage_limits, timeout=limits.timeout_seconds,
+                                             usage=run_usage)
+            except Exception as exc:  # noqa: BLE001 - mapped to a safe code; SDK messages may echo bodies
+                error = map_error(exc)
+                if isinstance(error, InferenceLimitExceeded) and (grant.budget_capped_tokens
+                                                                  or grant.budget_capped_requests):
+                    error = InferenceBudgetExhausted()
+                log.warning("inference.failed task=%s provider=%s model=%s route=%s code=%s", *log_fields,
+                            error.code)
+                raise error from None
+            finally:
+                grant.used(_counters(run_usage, time.monotonic() - started))
         usage = _usage(result.usage)
         log.info("inference.ok task=%s provider=%s model=%s route=%s requests=%d input_tokens=%d "
                  "output_tokens=%d unmeasured=%d", *log_fields, usage.requests, usage.input_tokens,
@@ -231,3 +255,9 @@ class Inference:
                                      prompt_version=prompt_version, produced_at=datetime.now(UTC))
         return StructuredResult(result.output, provenance, usage,
                                 primary_error.code if route.role == "fallback" and primary_error else None)
+
+
+def _counters(run_usage: RunUsage, elapsed_s: float) -> Counters:
+    u = _usage(run_usage)
+    return Counters(requests=u.requests, input_tokens=u.input_tokens, output_tokens=u.output_tokens,
+                    tool_calls=u.tool_calls, model_ms=round(elapsed_s * 1000), unmeasured_requests=u.unmeasured_requests)

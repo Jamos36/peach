@@ -7,7 +7,7 @@ const srcAbsent = mod("src-a", { status: "absent", reason: "implementation not i
 
 describe("empty state", () => {
   it.each(["/", "/investigations", "/findings", "/cases"])("%s shows real setup actions and no counters", async (path) => {
-    stubApi({ "/modules": { body: modulesResponse([core, srcAbsent]) }, "/investigations": { body: [] } });
+    stubApi({ "/modules": { body: modulesResponse([core, srcAbsent]) }, "/investigations": { body: [] }, "/cases": { body: [] } });
     renderAt(path);
     await screen.findByRole("navigation", { name: "Primary" });
     const main = screen.getByRole("main");

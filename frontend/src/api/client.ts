@@ -85,11 +85,36 @@ export interface Connection {
 
 export type SecretState = "present" | "missing" | null;
 
+/** Last recorded contact with a source (04D): connection tests and pipeline runs. A failure never clears the
+ *  last success, so a disconnected source keeps the date it last answered. */
+export interface SourceContact {
+  last_success_at: string | null;
+  last_success_via: "health_test" | "pipeline" | null;
+  last_failure_at: string | null;
+  last_failure_code: string | null;
+  last_failure_via: "health_test" | "pipeline" | null;
+}
+
 export interface SourceView {
   config: SourceConfig;
   secret: SecretState;
   connection: Connection;
   checks: Check[];
+  contact?: SourceContact;
+}
+
+/** GET /sources/status (analysts): every configured source, including disconnected and unavailable ones. */
+export interface SourceStatus {
+  id: string;
+  kind: string;
+  name: string;
+  state: "connected" | "disconnected" | "unavailable" | "not_contacted";
+  module_status: string;
+  last_success_at: string | null;
+  last_failure_at: string | null;
+  last_failure_code: string | null;
+  affected_analyses: string[];
+  investigations: { job_id: string; case_id: string; state: string }[];
 }
 
 export interface SecretReferences {
@@ -267,13 +292,105 @@ export interface Progress {
   reason: string | null;
 }
 
+/** Run control (05C). pause_requested while running: the worker has not acknowledged yet. */
+export interface RunControl {
+  job_id: string;
+  state: JobState;
+  pause_requested: boolean;
+  cancel_requested: boolean;
+  error_code: string | null;
+  reason: string | null;
+  windows_committed: number;
+  windows_total: number | null;
+  can_pause: boolean;
+  can_resume: boolean;
+}
+
+export type SubjectState = "waiting" | "in_progress" | "finished" | "stopped";
+
+export interface SubjectProgress {
+  subject_ref: string;
+  state: SubjectState;
+  windows_committed: number;
+  /** The run's measured window total; null while not measured. */
+  windows_total: number | null;
+  windows_examined: number;
+  windows_incomplete: number;
+  /** Gaps after the run stopped; null while unknown or still running. */
+  windows_not_committed: number | null;
+  events: number;
+}
+
+export interface SubjectsView {
+  job_id: string;
+  state: JobState;
+  expired: boolean;
+  windows_committed: number;
+  windows_total: number | null;
+  windows_without_subject_detail: number;
+  subjects: SubjectProgress[];
+}
+
+export interface SubjectWindow {
+  source_id: string;
+  start: string;
+  end: string;
+  /** A coverage state, or "not_committed" (pending while the run is active, a gap afterwards). */
+  state: string;
+  events: number | null;
+  reason: string | null;
+}
+
+export interface SubjectDays {
+  job_id: string;
+  subject_ref: string;
+  state: JobState;
+  windows: SubjectWindow[];
+}
+
+export interface SourceSpend {
+  source_id: string;
+  queries: number | null;
+  transfer_bytes: number | null;
+}
+
+export interface BudgetRevision {
+  revision: number;
+  budgets: Budgets;
+  actor: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface BudgetsView {
+  job_id: string;
+  state: JobState;
+  original: Budgets;
+  current: Budgets;
+  revision: number;
+  plan_hash: string;
+  rows_spent: number | null;
+  sources: SourceSpend[];
+  revisions: BudgetRevision[];
+  can_revise: boolean;
+  applies: "next_start";
+}
+
+export interface BudgetRevisionRequest {
+  budgets: Pick<Budgets, "max_queries_per_source" | "max_transfer_bytes_per_source" | "max_rows">;
+  reason: string;
+  expected_revision: number;
+}
+
 export interface WindowCoverage {
   source_id: string;
   start: string;
   end: string;
   state: "examined" | "incomplete" | "not_committed";
   committed_at: string | null;
-  events: number | null;
+  events: number | null; // examined windows only; never a zero for an incomplete or failed window
+  events_observed?: number | null; // accepted rows of an incomplete window (a lower bound)
+  reason?: string | null; // e.g. "before_retention"
   invalid_rows: number | null;
   source_rejected: number | null;
   subjects_incomplete: number | null;
@@ -284,6 +401,7 @@ export interface CoverageView {
   job_id: string;
   state: "available" | "expired";
   windows: WindowCoverage[];
+  sources?: SourceStatus[]; // current status of the plan's sources (04D)
 }
 
 /** Where a record lives. `url` comes from the source's link template; the server never fetches it. */
@@ -408,6 +526,7 @@ export interface SelectionLaunch {
   interval: Interval;
   reason: string;
   budgets: Budgets;
+  analysis_mode?: "survey" | "deep" | "exhaustive" | "custom";
   test: boolean;
 }
 
@@ -506,6 +625,7 @@ export const api = {
   sources: (signal?: AbortSignal) => get<SourceView[]>("/settings/sources", signal),
   saveSource: (cfg: SourceConfig) => request<SourceConfig>("PUT", `/sources/${enc(cfg.id)}`, { body: cfg }),
   testSource: (id: string) => request<SourceView>("POST", `/sources/${enc(id)}/test`),
+  sourceStatus: (signal?: AbortSignal) => get<SourceStatus[]>("/sources/status", signal),
   secrets: (signal?: AbortSignal) => get<SecretReferences>("/settings/secrets", signal),
   models: (signal?: AbortSignal) => get<ModelProviderView[]>("/settings/models", signal),
   saveModel: (cfg: ModelProvider) => request<ModelProviderView>("PUT", `/settings/models/${enc(cfg.id)}`, { body: cfg }),
@@ -549,8 +669,15 @@ export const api = {
   launchSelection: (id: string, body: SelectionLaunch, key: string) =>
     request<Investigation>("POST", `/selections/${enc(id)}/launch`, { body, headers: { "Idempotency-Key": key } }),
   cancel: (id: string) => request<Investigation>("POST", `/investigations/${enc(id)}/cancel`),
-  resume: (id: string) =>
-    request<Investigation>("POST", `/investigations/${enc(id)}/transitions`, { body: { target: "queued" } }),
+  resume: (id: string) => request<RunControl>("POST", `/investigations/${enc(id)}/resume`),
+  pause: (id: string) => request<RunControl>("POST", `/investigations/${enc(id)}/pause`),
+  control: (id: string, signal?: AbortSignal) => get<RunControl>(`/investigations/${enc(id)}/control`, signal),
+  subjects: (id: string, signal?: AbortSignal) => get<SubjectsView>(`/investigations/${enc(id)}/subjects`, signal),
+  subjectDays: (id: string, subject: string, signal?: AbortSignal) =>
+    get<SubjectDays>(`/investigations/${enc(id)}/subjects/days?subject_ref=${enc(subject)}`, signal),
+  budgets: (id: string, signal?: AbortSignal) => get<BudgetsView>(`/investigations/${enc(id)}/budgets`, signal),
+  reviseBudgets: (id: string, body: BudgetRevisionRequest) =>
+    request<BudgetsView>("PATCH", `/investigations/${enc(id)}/budgets`, { body }),
 };
 
 /** Code and safe message of any failure, for display. Never includes response bodies or submitted values. */

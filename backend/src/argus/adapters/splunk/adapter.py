@@ -457,7 +457,8 @@ def _reason_notices(reasons: list[str]) -> tuple[Notice, ...]:
 def _page_notices(rejected: Counter, excluded: int) -> tuple[Notice, ...]:
     out = []
     if n := rejected.total():
-        out.append(Notice(code="rows_rejected", message=f"{n} unmappable records rejected"))
+        out.append(Notice(code="rows_rejected", message=f"{n} unmappable records rejected: "
+                          + ", ".join(f"{k}={v}" for k, v in sorted(rejected.items()))))
     if excluded:
         out.append(Notice(code="out_of_scope_dropped", message=f"{excluded} records outside scope dropped"))
     return tuple(out)

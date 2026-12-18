@@ -160,5 +160,29 @@
   "status": "review",
   "note": "Selections: pasted, CSV (bounded), reproducible random eligible sample without replacement (seed recorded, shortage reported, unknown tenure excluded+listed), templates, existing case, authenticated external alerts (draft only, idempotent per alert id, untrusted fields dropped); selection scope request and idempotent multi-subject launch; Subjects UI and Selections pages. Analytics/discovery wired into runners and launch modules; site config files analytics.json, discovery.json, rosters/, external_alerts.json. Gated by 05A/04B. Site: roster export, tenure semantics, integration config.",
   "evidence": "backend/tests/test_cases_selection.py (17), test_selections_api.py (10), test_jobs_runners.py (14); frontend selections.test.tsx (4)"
+ },
+ "10A": {
+  "owner": "Lumen",
+  "status": "review",
+  "note": "Timeline (SVG; gaps hatched never zero, aggregate-only marked, deviation strip, change-point hints, ranked bands), zoom/keyboard/date sync, table alternative, ranked periods with separate components and model review state, evidence drawer with safe source links and live lookup, keep-as-finding with idempotency, end run + measured cleanup panel, findings list/detail with versions; /timeline and /cleanup endpoints. Verified live on local server with a file export: window -> source event -> finding kept -> run ended -> finding reopened after restart. Model review not exercised (no route configured). Gated by 08A. Site: real export, internal model route.",
+  "evidence": "frontend timeline.test.tsx (64 total passed); backend test_api_timeline.py; live run under /tmp/a10 (counts only: 125 rows estimated, 40/40 days, 1 ranked window, 1 finding)"
+ },
+ "06C": {
+  "owner": "Gauss",
+  "status": "review",
+  "note": "Optional kNN peer sets from coverage-normalized behavioral profiles within the run's own subjects only; eligibility with reasons, peer support and coverage limitations on every comparison; HR attributes rejected; individual results byte-identical without peers; /peers endpoint. Gated by 06B/05B.",
+  "evidence": "backend/tests/test_analytics_cohorts.py (10)"
+ },
+ "07C": {
+  "owner": "Delphi",
+  "status": "review",
+  "note": "Process-wide inference scheduler (interactive priority, round-robin fair background, per-provider concurrency/queue/rate limits, job and request cancellation incl. in-flight HTTP abort), per-job usage ledger in job_usage (survives resume), budget check before calls, idempotent stored reviews by input fingerprint, offline inference degrades to unavailable states; background review pass wired into runners by lead; /usage endpoint. Decision: unset rate = concurrency-only. Gated by 07B. Site: provider limits, budgets.",
+  "evidence": "backend/tests/test_inference_scheduler*.py (24); test_jobs_runners.py wiring test"
+ },
+ "09A": {
+  "owner": "Gauss",
+  "status": "review",
+  "note": "Correlation by identity/device/resource keys with configured windows, precision + per-source clock skew uncertainty, independence via lineage, dedup/copies count once, deterministic explanations with salted key digests, temporal-only never linked (co-occurrence context only), order 'indeterminate' within uncertainty, anchor expansion bounded with truncation flags, scope never widened; /correlation endpoints. Gated by 08A/04B/04C.",
+  "evidence": "backend/tests/test_correlation_*.py (25)"
  }
 }

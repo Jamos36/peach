@@ -18,6 +18,7 @@ from .clients import auth_headers, http_client, raise_for_status, read_key
 from .config import ModelProvider
 from .errors import InferenceError, ModelCallFailed
 from .routing import Route
+from .scheduler import INTERACTIVE
 from .service import Inference, Limits
 from .status import ProbeResult
 
@@ -81,7 +82,7 @@ async def probe(cfg: ModelProvider, settings: Settings, *,
         try:  # fixed non-sensitive prompt: no data-class check applies
             agent = Agent(output_type=_ProbeOutput, retries={"output": PROBE_LIMITS.output_retries})
             await Inference(settings, [cfg], transport=transport)._run_on_route(
-                route, agent, None, [PROBE_PROMPT], PROBE_LIMITS, "probe/1", None)
+                route, agent, None, [PROBE_PROMPT], PROBE_LIMITS, "probe/1", None, INTERACTIVE)
         except InferenceError as exc:
             return ProbeResult(outcome="failed", code=f"structured_output_{exc.code}",
                                message="the structured-output test request failed: " + exc.message,

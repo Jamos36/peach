@@ -4,6 +4,10 @@ module enablement and diagnostics.
 Responses carry secret reference *names* and whether the mounted file exists; never file content. Connection
 test outcomes carry an error code and a fixed safe message; never adapter reasons, response bodies or stacks.
 
+Source status (04D): `GET /sources/status` lists every configured source for analysts (no options, endpoints or
+secret references) with its contact state, last success, last failure code and the analyses and investigations
+that depend on it; a disconnected or unavailable source stays listed. Connection tests and pipeline runs update it.
+
 Source adapters opt in to connection tests by exposing `from_source_config(cfg: SourceConfig, settings: Settings)
 -> SourceAdapter` in their package (`argus.adapters.<kind>`); without it a test reports `unavailable`.
 """
@@ -22,7 +26,8 @@ from pydantic import PositiveInt
 
 from argus.auth import Conn, CurrentPrincipal, Principal, require
 from argus.contracts import CONTRACT_VERSIONS, Contract, ErrorEnvelope, HealthStatus, UtcDatetime
-from argus.db import EXPIRING_TABLES, SourceConfig, _migrations, audit, get_source, now_utc, ts
+from argus.db import EXPIRING_TABLES, SourceConfig, _migrations, audit, get_source, list_sources, now_utc, ts
+from argus.db.source_status import SourceContact, load_contacts, record_contact
 from argus.inference.config import ModelProvider
 from argus.inference.status import (
     LastProbe,
@@ -42,6 +47,7 @@ from .routes import _app_version
 router = APIRouter(prefix="/api/v1", responses={"default": {"model": ErrorEnvelope}})
 
 SourcesAdmin = Annotated[Principal, Depends(require("admin.sources"))]
+SourcesReader = Annotated[Principal, Depends(require("investigations.read"))]
 SettingsAdmin = Annotated[Principal, Depends(require("admin.settings"))]
 
 _NAME = r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$"  # same rule as Settings.read_secret
@@ -91,6 +97,7 @@ class SourceView(Contract):
     secret: SecretState
     connection: Connection
     checks: tuple[Check, ...]
+    contact: SourceContact = SourceContact()  # last success / failure from tests and runs (04D)
 
 
 # Shared checks ---------------------------------------------------------------------------------------------
@@ -145,7 +152,7 @@ def _secret_checks(settings: Settings, name: str | None) -> list[Check]:
 
 # Sources ---------------------------------------------------------------------------------------------------
 
-def _source_view(row: sqlite3.Row, settings: Settings) -> SourceView:
+def _source_view(row: sqlite3.Row, settings: Settings, contact: SourceContact | None = None) -> SourceView:
     cfg = SourceConfig.model_validate_json(row["config_json"])
     checks = _secret_checks(settings, cfg.secret_ref)
     for value in cfg.options.values():
@@ -159,18 +166,18 @@ def _source_view(row: sqlite3.Row, settings: Settings) -> SourceView:
         connection = Connection(state=row["outcome"], code=row["code"], message=row["message"],
                                 checked_at=row["tested_at"])
     return SourceView(config=masked, secret=_secret_state(settings, cfg.secret_ref), connection=connection,
-                      checks=tuple(dict.fromkeys(checks)))
+                      checks=tuple(dict.fromkeys(checks)), contact=contact or SourceContact())
 
 
-_SOURCE_ROWS = ("SELECT s.config_json, s.updated_at, t.outcome, t.code, t.message, t.tested_at FROM sources s "
+_SOURCE_ROWS = ("SELECT s.id, s.config_json, s.updated_at, t.outcome, t.code, t.message, t.tested_at FROM sources s "
                 "LEFT JOIN source_tests t ON t.source_id = s.id")
 
 
 @router.get("/settings/sources")
 def source_status(request: Request, conn: Conn, _: SourcesAdmin) -> list[SourceView]:
     """Configured sources with secret presence, last connection test and configuration checks."""
-    settings = request.app.state.settings
-    return [_source_view(r, settings) for r in conn.execute(_SOURCE_ROWS + " ORDER BY s.id")]
+    settings, contacts = request.app.state.settings, load_contacts(conn)
+    return [_source_view(r, settings, contacts.get(r["id"])) for r in conn.execute(_SOURCE_ROWS + " ORDER BY s.id")]
 
 
 def _run_health(cfg: SourceConfig, request: Request) -> tuple[str, str | None, str | None]:
@@ -211,13 +218,88 @@ def test_source(source_id: str, request: Request, conn: Conn, who: SourcesAdmin)
     if cfg is None:
         raise ApiError(404, "not_found", "not found")
     outcome, code, message = _run_health(cfg, request)
+    if outcome != "unavailable":  # unavailable: no contact was attempted (module or test missing)
+        record_contact(conn, source_id, "health_test", now_utc(), (code or outcome) if outcome == "failed" else None)
     conn.execute("INSERT INTO source_tests (source_id, outcome, code, message, tested_at) VALUES (?, ?, ?, ?, ?) "
                  "ON CONFLICT (source_id) DO UPDATE SET outcome = excluded.outcome, code = excluded.code, "
                  "message = excluded.message, tested_at = excluded.tested_at",
                  (source_id, outcome, code, message, ts(now_utc())))
     audit(conn, who.user_id, "source.test", "source", source_id, outcome)
     row = conn.execute(_SOURCE_ROWS + " WHERE s.id = ?", (source_id,)).fetchone()
-    return _source_view(row, request.app.state.settings)
+    return _source_view(row, request.app.state.settings, load_contacts(conn).get(source_id))
+
+
+# Source status for analysts (04D) ---------------------------------------------------------------------------
+
+class AffectedInvestigation(Contract):
+    job_id: str
+    case_id: str
+    state: str
+
+
+class SourceStatus(Contract):
+    """connected / disconnected: the latest recorded contact succeeded / failed. not_contacted: never tested or
+    used. unavailable: the source module is not available here (whatever the last contact was)."""
+
+    id: str
+    kind: str
+    name: str
+    state: Literal["connected", "disconnected", "unavailable", "not_contacted"]
+    module_status: str
+    last_success_at: UtcDatetime | None
+    last_failure_at: UtcDatetime | None
+    last_failure_code: str | None
+    affected_analyses: tuple[str, ...]  # analyses that depend on this source (registry)
+    investigations: tuple[AffectedInvestigation, ...]  # unfinished runs using it, in the caller's cases
+
+
+# Runs that are still to finish or resume; complete, cancelled and draft runs are not affected.
+_AFFECTED_STATES = ("estimated", "queued", "running", "paused", "partial", "failed")
+_AFFECTED_CAP = 50
+
+
+def _affected_analyses(registry, kind: str) -> tuple[str, ...]:
+    manifest = registry.manifests.get(kind)
+    if manifest is None:
+        return ()
+    out = list(manifest.analyses)
+    for m in registry.manifests.values():
+        if m.id != kind and m.requires & manifest.provides:
+            out += m.analyses
+    return tuple(dict.fromkeys(out))
+
+
+def source_statuses(conn: sqlite3.Connection, registry, user_id: str,
+                    source_ids: tuple[str, ...] | None = None) -> list[SourceStatus]:
+    """Status of configured sources (all, or `source_ids`), with investigations limited to the user's cases."""
+    contacts, out = load_contacts(conn), []
+    marks = ", ".join("?" * len(_AFFECTED_STATES))
+    for cfg in list_sources(conn):
+        if source_ids is not None and cfg.id not in source_ids:
+            continue
+        contact = contacts.get(cfg.id) or SourceContact()
+        module = registry.states.get(cfg.kind)
+        module_status = module.status.value if module else "unknown"
+        state = contact.state if module_status == "available" else "unavailable"
+        jobs = conn.execute(
+            f"SELECT j.id, j.case_id, j.state FROM jobs j JOIN case_members m ON m.case_id = j.case_id "
+            f"AND m.user_id = ? WHERE j.state IN ({marks}) AND EXISTS (SELECT 1 FROM "
+            f"json_each(j.plan_json, '$.source_ids') WHERE value = ?) ORDER BY j.updated_at DESC LIMIT ?",
+            (user_id, *_AFFECTED_STATES, cfg.id, _AFFECTED_CAP)).fetchall()
+        out.append(SourceStatus(
+            id=cfg.id, kind=cfg.kind, name=cfg.name, state=state, module_status=module_status,
+            last_success_at=contact.last_success_at, last_failure_at=contact.last_failure_at,
+            last_failure_code=contact.last_failure_code,
+            affected_analyses=_affected_analyses(registry, cfg.kind),
+            investigations=tuple(AffectedInvestigation(job_id=r[0], case_id=r[1], state=r[2]) for r in jobs)))
+    return out
+
+
+@router.get("/sources/status")
+def sources_status(request: Request, conn: Conn, who: SourcesReader) -> list[SourceStatus]:
+    """Every configured source with its contact state, last successful contact, last failure code and what
+    depends on it. Ids, kinds and names only: no options, endpoints or secret references."""
+    return source_statuses(conn, request.app.state.registry, who.user_id)
 
 
 # Secret references -----------------------------------------------------------------------------------------

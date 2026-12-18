@@ -25,7 +25,7 @@ import polars as pl
 
 from argus.contracts import CoverageRecord, CoverageState, Interval
 from argus.db import ts
-from argus.worker import JobContext, Window
+from argus.worker import JobContext, SubjectCoverage, Window
 
 from .buffer import ACTION_COUNTS
 
@@ -61,6 +61,13 @@ def write_window(ctx: JobContext, window: Window, subject_days: pl.DataFrame, ac
     procs = pl.DataFrame(schema=PROCESS_DAYS) if process_days is None else process_days.select(list(PROCESS_DAYS))
     procs.write_parquet(d / f"{stem}.processes.parquet")
     ctx.check_scratch()
+
+
+def subject_coverage(subject_days: pl.DataFrame) -> tuple[SubjectCoverage, ...]:
+    """Per-subject coverage of one window's subject_days rows, committed with its checkpoint (05C)."""
+    return tuple(SubjectCoverage(r["subject_ref"], r["coverage_state"], r["events"], r["coverage_reason"])
+                 for r in subject_days.select("subject_ref", "coverage_state", "events", "coverage_reason")
+                 .iter_rows(named=True))
 
 
 @dataclass(frozen=True)

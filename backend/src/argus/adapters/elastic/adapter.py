@@ -195,6 +195,27 @@ class ElasticAdapter:
         return AggregateResult(buckets=explicit_buckets(request, counts, complete=not truncated), coverage=cov,
                                truncated=truncated, warnings=tuple(notices))
 
+    async def retention_floor(self, request: SourceRequest) -> datetime | None:
+        """Retention floor (04D): `min` aggregation of the timestamp field over the configured indices (tenant
+        term when given; every subject, no hits returned). None when the indices hold no record or the answer
+        is incomplete (shard failures, timeout). Raises SourceError when the request fails."""
+        self._check(request)
+        filters = []
+        if request.tenant is not None:
+            if "tenant" not in self.mapping.fields:
+                raise ValueError("tenant scope requested but the mapping has no tenant field")
+            filters.append({"term": {self.mapping.fields["tenant"]: request.tenant}})
+        body = {"size": 0, "track_total_hits": False, "query": {"bool": {"filter": filters}},
+                "aggs": {"retention_floor": {"min": {"field": self.mapping.timestamp_field}}}}
+        async with self._client() as client:
+            res = await request_json(client, "POST", f"/{self.opts.index}/_search", json=body)
+        if _shards_failed(res) or res.get("timed_out"):
+            return None
+        value = ((res.get("aggregations") or {}).get("retention_floor") or {}).get("value")
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return None
+        return EPOCH + timedelta(milliseconds=value)
+
     async def stream_pages(self, request: SourceRequest) -> AsyncIterator[Page]:
         """Pages in (timestamp, tiebreaker) order. The cursor carries the PIT id, search_after values and
         per-subject counts; it is bound to the request scope."""
@@ -467,7 +488,8 @@ def _page_notices(body: dict | None, rejected: Counter, excluded: int, partial: 
     if isinstance(total, dict) and total.get("relation") == "gte":
         out.append(Notice(code="total_lower_bound", message=f"native total is at least {total.get('value')}"))
     if n := rejected.total():
-        out.append(Notice(code="rows_rejected", message=f"{n} unmappable records rejected"))
+        out.append(Notice(code="rows_rejected", message=f"{n} unmappable records rejected: "
+                          + ", ".join(f"{k}={v}" for k, v in sorted(rejected.items()))))
     if excluded:
         out.append(Notice(code="out_of_scope_dropped", message=f"{excluded} records outside scope dropped"))
     if partial:

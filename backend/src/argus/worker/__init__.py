@@ -35,6 +35,7 @@ from argus.jobs import progress_note
 from argus.settings import Settings
 
 from .context import (
+    ANALYST_PAUSED,
     BudgetExhausted,
     Cancelled,
     Checkpoint,
@@ -47,15 +48,16 @@ from .context import (
     Outcome,
     Runner,
     ScratchQuotaExceeded,
+    SubjectCoverage,
     Window,
     dir_bytes,
 )
 from .logs import event
 
 __all__ = [
-    "RUNNERS", "BudgetExhausted", "Cancelled", "Checkpoint", "Interrupted", "JobContext", "JobFailed", "JobPaused",
-    "JobStop", "LeaseLost", "Outcome", "Runner", "ScratchQuotaExceeded", "Window", "Worker", "dir_bytes",
-    "register_runner",
+    "ANALYST_PAUSED", "RUNNERS", "BudgetExhausted", "Cancelled", "Checkpoint", "Interrupted", "JobContext",
+    "JobFailed", "JobPaused", "JobStop", "LeaseLost", "Outcome", "Runner", "ScratchQuotaExceeded",
+    "SubjectCoverage", "Window", "Worker", "dir_bytes", "register_runner",
 ]
 
 RUNNERS: dict[str, Runner] = {}
@@ -218,7 +220,7 @@ class Worker:
                     continue
                 claimed = conn.execute(
                     "UPDATE jobs SET state = ?, lease_owner = ?, lease_expires_at = ?, reason = NULL, "
-                    "error_code = NULL, attempt = attempt + (last_started_at IS NOT NULL), last_started_at = ?, "
+                    "error_code = NULL, pause_requested_at = NULL, attempt = attempt + (last_started_at IS NOT NULL), last_started_at = ?, "
                     "updated_at = ? WHERE id = ? AND state = ? AND (lease_owner IS NULL OR lease_expires_at <= ?) "
                     "AND EXISTS (SELECT 1 FROM worker_lease WHERE instance_id = ? AND lease_expires_at > ?)",
                     (JobState.running, self.instance_id, ts(now + self.lease), ts(now), ts(now), cand["id"],

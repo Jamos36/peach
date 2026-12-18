@@ -259,3 +259,9 @@ def test_get_model_returns_bound_primary_route(settings):
 
     route = asyncio.run(go())
     assert (route.provider.id, route.model_name, route.role) == ("prov-a", "m-1", "primary")
+
+
+def test_keyless_compatible_endpoint_sends_no_authorization(settings):
+    server = Server(llm_a=[(200, completion({"label": "tok-a", "n": 3}))])
+    result = run(Inference(settings, [provider(secret_ref=None)], transport=httpx.MockTransport(server)))
+    assert result.output.n == 3 and "authorization" not in server.seen[0].headers

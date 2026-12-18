@@ -5,15 +5,17 @@ import { Link, useNavigate, useParams } from "react-router";
 import {
   api,
   describeError,
+  type Budgets,
   type CaseView,
   type Scope,
   type Selection,
+  type SelectionLaunch,
   type SourceOption,
 } from "../api/client";
 import { DataTable, type Column } from "../components/DataTable";
 import { Result, useLoad, type Load } from "../components/Load";
 import { Chip, EmptyState, ErrorText, Page } from "../components/ui";
-import { formatUtc, utcInterval } from "./investigationForm";
+import { BUDGET_FIELDS, formatUtc, utcInterval, type BudgetKey } from "./investigationForm";
 import {
   INPUT_MODES,
   MAX_CSV_BYTES,
@@ -329,6 +331,9 @@ function ScopeAndLaunch({ selection: s, onChanged }: { selection: Selection; onC
   const [purpose, setPurpose] = useState("");
   const [reason, setReason] = useState("");
   const [test, setTest] = useState(true);
+  const [budgetText, setBudgetText] = useState<Record<BudgetKey, string>>(
+    { max_rows: "", max_queries_per_source: "", max_transfer_bytes_per_source: "", max_elapsed_seconds: "" });
+  const [mode, setMode] = useState<NonNullable<SelectionLaunch["analysis_mode"]>>("survey");
   const [launchKey] = useState(newKey);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
@@ -366,9 +371,11 @@ function ScopeAndLaunch({ selection: s, onChanged }: { selection: Selection; onC
     onChanged(await api.selection(s.selection_id));
     reloadScopes();
   });
+  const budgets = parseBudgets(budgetText);
   const launch = () => act(async () => {
+    if (budgets === null) return;
     const run = await api.launchSelection(s.selection_id, {
-      source_ids: linked!.source_ids, interval: linked!.interval, reason: reason.trim(), budgets: {}, test,
+      source_ids: linked!.source_ids, interval: linked!.interval, reason: reason.trim(), budgets, analysis_mode: mode, test,
     }, launchKey);
     navigate(`/investigations/${encodeURIComponent(run.job_id)}`);
   });
@@ -419,13 +426,29 @@ function ScopeAndLaunch({ selection: s, onChanged }: { selection: Selection; onC
           <div className="form-grid">
             <div className="field field-wide"><label htmlFor="sl-reason">Reason</label>
               <textarea id="sl-reason" rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} /></div>
+            <div className="field">
+              <label htmlFor="sl-mode">Analysis depth</label>
+              <select id="sl-mode" value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}>
+                {ANALYSIS_MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+              </select>
+              <span className="hint">{ANALYSIS_MODES.find((m) => m.id === mode)!.hint}</span>
+            </div>
+            {BUDGET_FIELDS.map((b) => (
+              <div className="field" key={b.key}>
+                <label htmlFor={`sl-${b.key}`}>{b.label}</label>
+                <input id={`sl-${b.key}`} inputMode="numeric" value={budgetText[b.key]} placeholder="Not set"
+                       aria-invalid={budgetInvalid(budgetText[b.key]) ? true : undefined}
+                       onChange={(e) => setBudgetText({ ...budgetText, [b.key]: e.target.value })} />
+                <span className="hint">{budgetInvalid(budgetText[b.key]) ? "Enter a whole number of zero or more, or leave empty." : b.hint}</span>
+              </div>
+            ))}
             <label className="check field-wide">
               <input type="checkbox" checked={test} onChange={(e) => setTest(e.target.checked)} />
               Test run: no alerts, notifications, publication or production cases
             </label>
           </div>
           <div className="form-actions">
-            <button type="button" className="button button-primary" disabled={busy || !reason.trim()} onClick={launch}>
+            <button type="button" className="button button-primary" disabled={busy || !reason.trim() || budgets === null} onClick={launch}>
               {busy ? "Launching…" : test ? "Launch test run" : "Launch run"}
             </button>
           </div>
@@ -434,6 +457,26 @@ function ScopeAndLaunch({ selection: s, onChanged }: { selection: Selection; onC
       {failure && <p className="error-text" role="alert"><ErrorText error={failure} /></p>}
     </section>
   );
+}
+
+const ANALYSIS_MODES = [
+  { id: "survey", label: "Survey", hint: "Daily aggregate counts where the source supports them; the cheapest pass." },
+  { id: "deep", label: "Deep", hint: "Aggregate counts, then a detailed scan of days with activity." },
+  { id: "exhaustive", label: "Exhaustive", hint: "A detailed scan of every day, whatever the counts." },
+] as const;
+
+const budgetInvalid = (raw: string) => raw.trim() !== "" && !(/^\d+$/.test(raw.trim()) && Number.isSafeInteger(Number(raw.trim())));
+
+/** Budgets from the text fields; null when one is not a whole number. Empty fields stay unset. */
+function parseBudgets(text: Record<BudgetKey, string>): Budgets | null {
+  const out: Budgets = {};
+  for (const b of BUDGET_FIELDS) {
+    const raw = text[b.key].trim();
+    if (raw === "") continue;
+    if (budgetInvalid(raw)) return null;
+    out[b.key] = Number(raw);
+  }
+  return out;
 }
 
 // List and detail --------------------------------------------------------------------------------------------

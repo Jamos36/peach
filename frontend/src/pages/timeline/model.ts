@@ -91,7 +91,7 @@ export function changeText(c: ChangePoint): string {
 }
 
 export function fmt(n: number): string {
-  return Number.isInteger(n) ? String(n) : n.toFixed(Math.abs(n) >= 10 ? 1 : 2);
+  return String(Number(n.toFixed(Math.abs(n) >= 10 ? 1 : 2)));
 }
 
 export const COVERAGE_TEXT: Record<TimelineDay["state"], string> = {

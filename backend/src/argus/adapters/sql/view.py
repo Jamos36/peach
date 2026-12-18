@@ -101,6 +101,11 @@ class Templates:
         where, params = self._scope(subjects, lo, hi)
         return f"SELECT COUNT(*), MIN({self.tb}), MAX({self.tb}), MAX({self.ts}) FROM {self.rel}{where}", params
 
+    def floor(self) -> tuple[str, Params]:
+        """Earliest timestamp of the whole view (retention floor, 04D): one MIN, no subject or interval filter,
+        no record values."""
+        return f"SELECT MIN({self.ts}) FROM {self.rel} WHERE {self.tb} IS NOT NULL", []
+
     def count_by_subject(self, subjects: tuple[str, ...], lo: datetime, hi: datetime) -> tuple[str, Params]:
         where, params = self._scope(subjects, lo, hi)
         return f"SELECT {self.subj}, COUNT(*) FROM {self.rel}{where} GROUP BY {self.subj}", params

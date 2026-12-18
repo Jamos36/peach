@@ -203,3 +203,19 @@ def test_launch_freezes_every_available_analysis_module(env):
     states = env.app.state.registry.states
     states["discovery"] = states["discovery"].model_copy(update={"status": states["analytics"].status})
     assert launch(env)["plan"]["modules"] == ["core", "analytics", "discovery"]
+
+
+def test_pipeline_runners_include_the_background_review_pass(tmp_path):
+    from argus.db import Database
+    from argus.jobs.runners import build_runners
+    from argus.pipeline import KIND as SINGLE
+    from argus.pipeline.planner import KIND as PLANNED
+    from argus.settings import Settings
+
+    s = Settings(state_dir=tmp_path / "state", config_dir=tmp_path / "config", scratch_dir=tmp_path / "scratch")
+    db = Database(s.database_path)
+    db.migrate()
+    runners = build_runners(s, db, binder=lambda ctx, source_id: None)
+    for kind in (SINGLE, PLANNED):
+        # with_review wraps with_analysis: the outermost closure belongs to discovery.background
+        assert runners[kind].run.__module__ == "argus.discovery.background"

@@ -4,33 +4,52 @@ The question is ARGUS-authored from the candidate's numbers (dates, source ids, 
 change, gap days); record values such as action names or keys never enter it. The evidence scope is the run's
 frozen scope narrowed to the window plus `review_context_days` on each side (never widened). Stored reviews
 expire with the run's checkpoints (migration 0009); a review that could not run stores only a machine code.
+
+Idempotency (07C): a review is keyed by (job, candidate, prompt version, input fingerprint). The fingerprint
+covers everything sent to the model besides retrieved records: question text, narrowed interval, subjects,
+sources and session limits. A stored complete review with the same key is returned instead of a new model call,
+by the interactive route and by the background pass alike, so a resumed job never reviews (or spends) twice.
 """
 
 import dataclasses
+import hashlib
+import json
 import sqlite3
 from datetime import timedelta
 from typing import Literal
 
 from argus.contracts import Contract, Interval, UtcDatetime
 from argus.db import now_utc, retention_expiry, ts
+from argus.inference.scheduler import INTERACTIVE, CallContext
 from argus.inference.scoped import PROMPT_VERSION, EvidenceScope, FindingDraft, investigate
 from argus.inference.service import Inference
 
 from .candidates import Candidate, DiscoveryConfig
+from .exploration import ExplorationWindow
 
 QUESTION_VERSION = "discovery.review/1"
+REVIEW_PROMPT_VERSION = f"{PROMPT_VERSION}+{QUESTION_VERSION}"
+EXPLORATION_PROMPT_VERSION = f"{PROMPT_VERSION}+discovery.explore/1"
 
 
 class Review(Contract):
-    candidate_id: str
+    candidate_id: str  # candidate id, or the exploration window id for label "exploration"
+    kind: Literal["candidate", "exploration"] = "candidate"
     period: Interval
     state: Literal["complete", "failed", "unavailable"]
     reason: str | None = None  # machine code when not complete
     draft: FindingDraft | None = None
     reviewed_at: UtcDatetime
+    prompt_version: str | None = None  # None: stored before 07C
+    fingerprint: str | None = None
+
+    def reusable(self, prompt_version: str, fingerprint: str) -> bool:
+        """A complete review for the same key (reviews stored before 07C carry no key and are kept as is)."""
+        return self.state == "complete" and (self.fingerprint is None or
+                                             (self.prompt_version, self.fingerprint) == (prompt_version, fingerprint))
 
 
-def review_interval(c: Candidate, run: Interval, context_days: int) -> Interval:
+def review_interval(c: Candidate | ExplorationWindow, run: Interval, context_days: int) -> Interval:
     pad = timedelta(days=context_days)
     return Interval(start=max(c.period.start - pad, run.start), end=min(c.period.end + pad, run.end))
 
@@ -61,14 +80,46 @@ def question(c: Candidate, interval: Interval) -> str:
     return "\n".join(lines)
 
 
-async def review(inference: Inference, scope: EvidenceScope, c: Candidate, cfg: DiscoveryConfig) -> FindingDraft:
-    """Run one bounded scoped session over the candidate window. Raises InferenceError subclasses unchanged."""
+def exploration_question(w: ExplorationWindow, interval: Interval) -> str:
+    return "\n".join([
+        (f"Review period [{w.period.start.isoformat()}, {w.period.end.isoformat()}) of source {w.source_id} for the "
+         f"subject under review. You may read events in [{interval.start.isoformat()}, {interval.end.isoformat()})."),
+        ("This period was NOT flagged by statistics: ARGUS sampled it at random among ordinary-looking examined days "
+         f"(exploration stratum {w.stratum}) to check what statistical ranking may miss."),
+        ("Retrieve the relevant events and draft a finding: describe what the records show in this period (context), "
+        "list the evidence that is missing to explain it, and give legitimate (benign) explanations. Cite events "
+        "for every observed claim. An ordinary period with no claims is a valid result.")])
+
+
+def _prompt(item: Candidate | ExplorationWindow, interval: Interval) -> tuple[str, str]:
+    if isinstance(item, ExplorationWindow):
+        return EXPLORATION_PROMPT_VERSION, exploration_question(item, interval)
+    return REVIEW_PROMPT_VERSION, question(item, interval)
+
+
+def review_key(scope: EvidenceScope, c: Candidate | ExplorationWindow, cfg: DiscoveryConfig) -> tuple[str, str]:
+    """(prompt version, input fingerprint) of the review `review` would run."""
+    if cfg.review is None:
+        raise ValueError("model review is not configured")
+    interval = review_interval(c, scope.interval, cfg.review_context_days)
+    version, text = _prompt(c, interval)
+    raw = json.dumps({"question": text, "run": scope.run_id, "subjects": sorted(scope.subject_ids),
+                      "sources": sorted(scope.sources), "interval": [interval.start.isoformat(),
+                                                                     interval.end.isoformat()],
+                      "limits": cfg.review.model_dump(mode="json")}, sort_keys=True)
+    return version, hashlib.sha256(raw.encode()).hexdigest()
+
+
+async def review(inference: Inference, scope: EvidenceScope, c: Candidate | ExplorationWindow, cfg: DiscoveryConfig,
+                 *, call: CallContext = INTERACTIVE) -> FindingDraft:
+    """Run one bounded scoped session over the candidate (or exploration) window. Raises InferenceError subclasses
+    unchanged."""
     if cfg.review is None:
         raise ValueError("model review is not configured")
     interval = review_interval(c, scope.interval, cfg.review_context_days)
     narrowed = dataclasses.replace(scope, interval=interval)
-    return await investigate(inference, narrowed, question(c, interval), cfg.review,
-                             prompt_version=f"{PROMPT_VERSION}+{QUESTION_VERSION}")
+    version, text = _prompt(c, interval)
+    return await investigate(inference, narrowed, text, cfg.review, prompt_version=version, call=call)
 
 
 def save_review(conn: sqlite3.Connection, job_id: str, r: Review) -> None:

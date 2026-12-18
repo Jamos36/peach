@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import {
   api,
-  describeError,
   type EventPage,
   type EventRow,
   type Investigation,
@@ -12,17 +11,26 @@ import {
 } from "../api/client";
 import { DataTable, type Column } from "../components/DataTable";
 import { Result, useLoad } from "../components/Load";
-import { Chip, EmptyState, ErrorText, Page, SetupActions } from "../components/ui";
+import { Chip, EmptyState, Page, SetupActions } from "../components/ui";
 import { investigationBlocker, useModules } from "../modules";
 import { formatUtc } from "./investigationForm";
+import { safeHttpUrl } from "../api/analysis";
+import { RunCleanup } from "./timeline/RunCleanup";
+import { TimelineTab } from "./timeline/TimelineTab";
+import { BudgetPanel, RunActions, SubjectProgressPanel } from "./RunControl";
 
 const STATE_TONE: Record<JobState, "ok" | "warn" | "danger" | "off"> = {
   draft: "off", estimated: "off", queued: "off", running: "ok", complete: "ok", partial: "warn", paused: "warn",
   failed: "danger", cancelled: "off",
 };
 const ACTIVE: JobState[] = ["queued", "running"];
-const CANCELLABLE: JobState[] = ["draft", "estimated", "queued", "running", "paused", "failed"];
-const RESUMABLE: JobState[] = ["paused", "partial", "failed"];
+const ENDED: JobState[] = ["complete", "partial", "cancelled", "failed"];
+
+type Tab = "timeline" | "subjects" | "coverage" | "events" | "budgets";
+const TABS: { id: Tab; label: string }[] = [
+  { id: "timeline", label: "Timeline" }, { id: "subjects", label: "Subjects" }, { id: "coverage", label: "Coverage by day" },
+  { id: "events", label: "Events" }, { id: "budgets", label: "Budgets" },
+];
 
 export function StateChip({ state }: { state: JobState }) {
   return <Chip tone={STATE_TONE[state]}>{state[0]!.toUpperCase() + state.slice(1)}</Chip>;
@@ -78,10 +86,11 @@ export function InvestigationDetail() {
 }
 
 function Detail({ run }: { run: Investigation }) {
-  const [tab, setTab] = useState<"coverage" | "events">("coverage");
+  // Timeline by default once the run has committed data; coverage before that.
+  const [tab, setTab] = useState<Tab>(run.windows_committed > 0 ? "timeline" : "coverage");
   const fetchProgress = useCallback((s: AbortSignal) => api.progress(run.job_id, s), [run.job_id]);
   const [progress, reloadProgress] = useLoad(fetchProgress);
-  const [action, setAction] = useState<{ busy: boolean; failure?: ReturnType<typeof describeError> }>({ busy: false });
+  const [timelineSubject, setTimelineSubject] = useState<string | undefined>(undefined);
   const state = progress.state === "ok" ? progress.value.state : run.state;
 
   // Measured progress only: poll while the run is queued or running.
@@ -91,15 +100,9 @@ function Detail({ run }: { run: Investigation }) {
     return () => clearInterval(t);
   }, [state, reloadProgress]);
 
-  async function act(fn: () => Promise<unknown>) {
-    setAction({ busy: true });
-    try {
-      await fn();
-      setAction({ busy: false });
-      reloadProgress();
-    } catch (err) {
-      setAction({ busy: false, failure: describeError(err) });
-    }
+  function openTimeline(subject: string) {
+    setTimelineSubject(subject);
+    setTab("timeline");
   }
 
   const plan = run.plan;
@@ -115,42 +118,40 @@ function Detail({ run }: { run: Investigation }) {
           </dd>
           <dt>Progress</dt>
           <dd>{progress.state === "ok" ? <ProgressFacts p={progress.value} /> : progressText(run.windows_committed, run.windows_total)}</dd>
-          <dt>Subject</dt><dd>{plan.subject_ids.map((s) => <code key={s}>{s}</code>)}</dd>
+          <dt>{plan.subject_ids.length === 1 ? "Subject" : `Subjects (${plan.subject_ids.length})`}</dt>
+          <dd>{plan.subject_ids.length <= 10 ? plan.subject_ids.map((s) => <code key={s}>{s}</code>)
+            : <>{plan.subject_ids.slice(0, 10).map((s) => <code key={s}>{s}</code>)} and {plan.subject_ids.length - 10} more (see Subjects)</>}</dd>
           <dt>Source</dt><dd>{plan.source_ids.map((s) => <code key={s}>{s}</code>)}</dd>
           <dt>Interval</dt><dd>{formatUtc(plan.interval.start)} up to {formatUtc(plan.interval.end)} (exclusive)</dd>
           <dt>Reason</dt><dd>{plan.purpose}</dd>
           <dt>Scope</dt><dd><code>{plan.scope_ref}</code></dd>
         </dl>
-        <div className="form-actions">
-          {RESUMABLE.includes(state) && (
-            <button type="button" className="button" disabled={action.busy} onClick={() => act(() => api.resume(run.job_id))}>
-              Resume
-            </button>
-          )}
-          {CANCELLABLE.includes(state) && (
-            <button type="button" className="button" disabled={action.busy} onClick={() => act(() => api.cancel(run.job_id))}>
-              Cancel run
-            </button>
-          )}
-          <button type="button" className="link-button" onClick={reloadProgress}>Refresh</button>
-        </div>
-        {action.failure && <p className="error-text" role="alert"><ErrorText error={action.failure} /></p>}
+        <RunActions jobId={run.job_id} fallback={state} onChanged={reloadProgress} />
       </section>
 
       <div className="tabs" role="tablist" aria-label="Run detail">
-        {(["coverage", "events"] as const).map((t) => (
-          <button key={t} type="button" role="tab" id={`tab-${t}`} aria-selected={tab === t} aria-controls={`panel-${t}`}
-                  tabIndex={tab === t ? 0 : -1} className="tab" onClick={() => setTab(t)}
+        {TABS.map(({ id, label }, i) => (
+          <button key={id} type="button" role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls={`panel-${id}`}
+                  tabIndex={tab === id ? 0 : -1} className="tab" onClick={() => setTab(id)}
                   onKeyDown={(e) => {
-                    if (e.key === "ArrowRight" || e.key === "ArrowLeft") setTab(tab === "coverage" ? "events" : "coverage");
+                    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+                    if (!step) return;
+                    const next = TABS[(i + step + TABS.length) % TABS.length]!.id;
+                    setTab(next);
+                    document.getElementById(`tab-${next}`)?.focus();
                   }}>
-            {t === "coverage" ? "Coverage by day" : "Events"}
+            {label}
           </button>
         ))}
       </div>
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-        {tab === "coverage" ? <CoverageTab jobId={run.job_id} /> : <EventsTab run={run} />}
+        {tab === "timeline" ? <TimelineTab key={`${state}|${timelineSubject ?? ""}`} run={run} initialSubject={timelineSubject} />
+          : tab === "subjects" ? <SubjectProgressPanel jobId={run.job_id} active={ACTIVE.includes(state)} onOpenTimeline={openTimeline} />
+          : tab === "coverage" ? <CoverageTab jobId={run.job_id} />
+          : tab === "budgets" ? <BudgetPanel jobId={run.job_id} state={state} />
+          : <EventsTab run={run} />}
       </div>
+      {ENDED.includes(state) && <RunCleanup key={state} jobId={run.job_id} />}
     </>
   );
 }
@@ -204,7 +205,7 @@ function SourceLinkCell({ row }: { row: EventRow }) {
   const l = row.link;
   return (
     <span className="chip-row">
-      {l.url && <a href={l.url} target="_blank" rel="noopener noreferrer">Open in source</a>}
+      {safeHttpUrl(l.url) && <a href={safeHttpUrl(l.url)!} target="_blank" rel="noopener noreferrer">Open in source</a>}
       <code title="Raw locator">{l.raw_locator ?? l.source_event_id ?? "no locator"}</code>
     </span>
   );

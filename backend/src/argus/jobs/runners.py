@@ -1,7 +1,8 @@
 """Worker runner wiring shared by the API process and `python -m argus.worker`.
 
 Both pipeline runners (single source 04A/05A and planned 04B/05B) are wrapped with behavioral analytics (06A):
-analysis runs after the windows, inside the job, only when the frozen plan lists the "analytics" module.
+analysis runs after the windows, inside the job, only when the frozen plan lists the "analytics" module. Then the
+07C background discovery review pass runs when the plan lists "discovery" and review is configured.
 
 Discovery (08A) reads `<config_dir>/discovery.json` with the same envelope (`config` a DiscoveryConfig), loaded once
 at startup into app.state.discovery_config.
@@ -108,6 +109,18 @@ def build_runners(settings: Settings, db: Database, binder: Binder,
         return load_analytics_config(settings)
 
     inputs = change_inputs(directory, grants)
+
+    def wrap(runner: Runner) -> Runner:
+        analysed = with_analysis(runner, config, db, inputs=inputs)
+        try:
+            from argus.discovery.background import with_review  # optional module
+        except ImportError:
+            return analysed
+        # 07C background review pass: runs only when the plan lists "discovery" and the approved discovery
+        # configuration enables review; model unavailability leaves the pipeline outcome unchanged.
+        return with_review(analysed, db, settings, config=lambda: load_discovery_config(settings),
+                           directory=directory)
+
     return {**RUNNERS,
-            SINGLE_SOURCE: with_analysis(single_source_runner(settings, binder), config, db, inputs=inputs),
-            PLANNED: with_analysis(planned_runner(settings, binder), config, db, inputs=inputs)}
+            SINGLE_SOURCE: wrap(single_source_runner(settings, binder)),
+            PLANNED: wrap(planned_runner(settings, binder))}

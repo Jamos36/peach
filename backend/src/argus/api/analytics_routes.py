@@ -6,6 +6,10 @@ They expire with the job's checkpoints. A job whose plan did not include analyti
 06B: /changes lists stored change points (both windows, context, classification hint); /compare restates both
 windows around an anchor day from the stored daily values, with the stored context of those windows. A job whose
 analytics ran without change configuration has state "changes_unset".
+
+06C: /peers lists the optional peer context: every subject's peer set (eligibility with reasons, size, coverage
+limitations) and peer comparisons beside individual values. Peers are subjects of the same run only. A job whose
+analytics ran without cohort configuration has state "cohorts_unset"; individual results are unaffected.
 """
 
 from datetime import UTC, date, datetime, timedelta
@@ -13,8 +17,20 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 
-from argus.analytics import AnalyticsRun, BeforeAfter, ChangePoint, Deviation, Feature, Hint, Label, compare
-from argus.analytics.store import context, load, query, query_changes, series
+from argus.analytics import (
+    AnalyticsRun,
+    BeforeAfter,
+    ChangePoint,
+    Deviation,
+    Feature,
+    Hint,
+    Label,
+    PeerComparison,
+    PeerLabel,
+    PeerSet,
+    compare,
+)
+from argus.analytics.store import context, load, query, query_changes, query_peers, series
 from argus.api.errors import ApiError
 from argus.auth import Conn, Principal, load_in_scope, require
 from argus.contracts import Contract, ErrorEnvelope
@@ -121,3 +137,35 @@ def job_compare(job_id: str, conn: Conn, who: Reader, feature: Feature, subject:
         raise ApiError(404, "series_not_found", "no stored values for this series in these windows")
     return CompareView(job_id=job_id, state=state, run=run,
                        comparison=compare(records, day, before, after, context(conn, job_id, start, end)))
+
+
+class PeersView(Contract):
+    job_id: str
+    state: Literal["available", "expired", "not_run", "config_unset", "failed", "cohorts_unset", "peers_failed"]
+    run: AnalyticsRun | None = None
+    peer_sets: tuple[PeerSet, ...] = ()
+    total: int = 0  # matching stored peer comparisons
+    offset: int = 0
+    comparisons: tuple[PeerComparison, ...] = ()
+
+
+@router.get("/investigations/{job_id}/peers")
+def job_peers(job_id: str, conn: Conn, who: Reader, subject_ref: str | None = None, source_id: str | None = None,
+              feature: Feature | None = None, label: PeerLabel | None = None,
+              offset: Annotated[int, Query(ge=0)] = 0,
+              limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = MAX_PAGE) -> PeersView:
+    load_in_scope(conn, who, "job", job_id)
+    run = load(conn, job_id)
+    if run is None:
+        return PeersView(job_id=job_id, state="not_run")
+    if run.status != "stored":
+        return PeersView(job_id=job_id, state=run.status, run=run)
+    if run.peers_reason:
+        return PeersView(job_id=job_id, state="peers_failed", run=run)
+    if run.cohorts is None:
+        return PeersView(job_id=job_id, state="cohorts_unset", run=run)
+    sets, total, page = query_peers(conn, job_id, subject_ref=subject_ref, source_id=source_id,
+                                    feature=feature and feature.value, label=label and label.value, offset=offset,
+                                    limit=limit)
+    return PeersView(job_id=job_id, state="available", run=run, peer_sets=sets, total=total, offset=offset,
+                     comparisons=page)

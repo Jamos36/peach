@@ -100,9 +100,15 @@ def auth_headers(cfg: ModelProvider, key: str | None) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
 
+async def _drop_authorization(request: httpx.Request) -> None:
+    request.headers.pop("authorization", None)
+
+
 def build_model(cfg: ModelProvider, model_name: str, client: httpx.AsyncClient, key: str | None) -> Model:
     if cfg.kind == "openai_compatible":
-        sdk = AsyncOpenAI(base_url=cfg.base_url, api_key=key or "", http_client=client, max_retries=0,
+        if key is None:  # keyless internal endpoint: the SDK insists on a key, so send none at all
+            client.event_hooks["request"] = [*client.event_hooks["request"], _drop_authorization]
+        sdk = AsyncOpenAI(base_url=cfg.base_url, api_key=key or "unused", http_client=client, max_retries=0,
                           organization="", project="")
         return OpenAIChatModel(model_name, provider=OpenAICompatibleProvider(cfg.id, openai_client=sdk))
     assert cfg.rest is not None

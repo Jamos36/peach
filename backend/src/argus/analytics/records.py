@@ -69,6 +69,41 @@ class ChangeConfig(Contract):
     features: tuple["Feature", ...] | None = None  # None = every feature
 
 
+# Organizational attributes that must never select peers (06C): peers come from observed behavior only.
+HR_ATTRIBUTES = frozenset({
+    "job_title", "title", "job", "position", "role", "roles", "department", "dept", "division", "team", "unit",
+    "org_unit", "organization", "manager", "grade", "level", "job_family", "job_code", "cost_center", "location",
+    "employment_type",
+})
+
+
+class CohortConfig(Contract):
+    """Optional behavior-derived peer context (06C). Site configuration with no defaults (P-007).
+
+    Peers are other subjects of the same run and source, never fetched for the purpose. A subject's profile is,
+    per profile feature (and key), the median of its covered-day values when it has >= min_covered_days of them;
+    each profile feature is scaled robustly across the run's profiled subjects (median/MAD; MAD 0 -> dropped).
+    Distance = mean |scaled difference| over the features both subjects have (>= min_shared_features).
+    The peer set is the k nearest subjects with distance <= max_distance (ties by subject id). Offered only when
+    the source has >= min_subjects profiled subjects (the subject included). There are deliberately no
+    organizational inputs (job title, department, role, ...): they are rejected, not ignored.
+    """
+
+    min_subjects: int = Field(ge=2)
+    min_covered_days: PositiveInt
+    min_shared_features: PositiveInt
+    k: PositiveInt
+    max_distance: PositiveFloat
+    min_peer_support: PositiveInt  # covered peers on the day before a peer z is reported
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_hr(cls, data):
+        if isinstance(data, dict) and (bad := sorted(HR_ATTRIBUTES & {str(k).lower() for k in data})):
+            raise ValueError(f"organizational attributes are not peer inputs: {', '.join(bad)}")
+        return data
+
+
 class AnalyticsConfig(Contract):
     """Site configuration (P-007: no production defaults; tests set explicit values).
 
@@ -83,6 +118,14 @@ class AnalyticsConfig(Contract):
     command_families_version: str | None = None  # label of the approved mapping, shown with results
     calendar: SeasonalCalendar | None = None  # 06B optional site calendar for baselines and change points
     changes: ChangeConfig | None = None  # 06B change points and context; None = not run
+    cohorts: CohortConfig | None = None  # 06C optional peer context; None = not offered
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_hr(cls, data):
+        if isinstance(data, dict) and (bad := sorted(HR_ATTRIBUTES & {str(k).lower() for k in data})):
+            raise ValueError(f"organizational attributes are not analytics inputs: {', '.join(bad)}")
+        return data
 
     @field_validator("command_families")
     @classmethod

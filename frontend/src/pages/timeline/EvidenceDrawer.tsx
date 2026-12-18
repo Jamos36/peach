@@ -88,7 +88,7 @@ export function EvidenceDrawer({ jobId, sources, target, onClose }: {
   const headingId = useId();
   const headRef = useRef<HTMLHeadingElement>(null);
   const [chosen, setChosen] = useState<Map<string, EventRef>>(new Map());
-  useEffect(() => headRef.current?.focus(), [target]);
+  useEffect(() => headRef.current?.focus(), []); // on open only (the parent keys the drawer by target)
   const toggle = (r: EventRef) =>
     setChosen((m) => {
       const next = new Map(m);
@@ -189,11 +189,16 @@ function WindowEvents({ jobId, sources, days, chosen, onToggle }: {
   );
 }
 
+/** Random idempotency key; works without a secure context (plain-HTTP intranet: no crypto.randomUUID). */
+function newKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 const DISPOSITIONS: DispositionState[] = ["pending", "confirmed", "rejected", "needs_context", "benign_explained"];
 const LEVELS: Level[] = ["low", "medium", "high"];
 
 export function KeepFinding({ jobId, cv, chosen }: { jobId: string; cv: CandidateView; chosen: EventRef[] }) {
-  const [key] = useState(() => crypto.randomUUID()); // one idempotency key per form instance
+  const [key] = useState(newKey); // one idempotency key per form instance
   const [reason, setReason] = useState("");
   const [claims, setClaims] = useState<number[]>([]);
   const [disposition, setDisposition] = useState<DispositionState>("pending");

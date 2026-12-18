@@ -91,7 +91,7 @@ function Period({ jobId, cv, topK, selected, onShow, onEvidence, onCitation, onR
           {mag.abs_signal && mag.abs_signal.abs_change !== null && <>; unscored change {fmt(mag.abs_signal.abs_change)} ({mag.abs_signal.feature}, {mag.abs_signal.label.replace("_", " ")})</>}
         </dd>
         <dt>Persistence</dt>
-        <dd>{c.persistence.deviating_days} deviating of {c.persistence.span_days} days; longest run {c.persistence.longest_run_days}</dd>
+        <dd>{c.persistence.deviating_days} deviating of {c.persistence.span_days} day{c.persistence.span_days === 1 ? "" : "s"}; longest run {c.persistence.longest_run_days} day{c.persistence.longest_run_days === 1 ? "" : "s"}</dd>
         <dt>Corroboration</dt>
         <dd>
           {c.corroboration.independent_sources} independent source lineage{c.corroboration.independent_sources === 1 ? "" : "s"};

@@ -60,6 +60,7 @@ from argus.jobs.binding import (
 from argus.pipeline import KIND, day_windows
 
 from .errors import ApiError
+from .settings_routes import SourceStatus, source_statuses
 
 router = APIRouter(prefix="/api/v1", responses={"default": {"model": ErrorEnvelope}})
 
@@ -129,7 +130,9 @@ class WindowCoverage(Contract):
     end: UtcDatetime
     state: Literal["examined", "incomplete", "not_committed"]
     committed_at: UtcDatetime | None = None
-    events: int | None = None
+    events: int | None = None  # examined windows only: an incomplete or failed window is never a zero count
+    events_observed: int | None = None  # rows accepted in an incomplete window (a lower bound, not a total)
+    reason: str | None = None  # why a committed window is incomplete when known, e.g. before_retention (04D)
     invalid_rows: int | None = None
     source_rejected: int | None = None
     subjects_incomplete: int | None = None
@@ -140,6 +143,7 @@ class CoverageView(Contract):
     job_id: str
     state: Literal["available", "expired"]
     windows: tuple[WindowCoverage, ...]
+    sources: tuple[SourceStatus, ...] = ()  # current status of the plan's sources (04D): last success, failure
 
 
 class SourceLink(Contract):
@@ -371,13 +375,14 @@ def _run_data_expired(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
 
 
 @router.get("/investigations/{job_id}/coverage")
-def coverage(job_id: str, conn: Conn, who: Reader) -> CoverageView:
+def coverage(job_id: str, request: Request, conn: Conn, who: Reader) -> CoverageView:
     """Committed windows with their checkpoint counts, plus every UTC day of the plan no committed window
     overlaps as not_committed (pending or failed: a gap, never zero). Expires with the checkpoints."""
     row = load_in_scope(conn, who, "job", job_id)
     if _run_data_expired(conn, row):
         return CoverageView(job_id=job_id, state="expired", windows=())
     plan = RunPlan.model_validate_json(row["plan_json"])
+    sources = tuple(source_statuses(conn, request.app.state.registry, who.user_id, tuple(plan.source_ids)))
     out = []
     for cp in conn.execute("SELECT * FROM checkpoints WHERE job_id = ?", (job_id,)):
         meta = json.loads(cp["meta_json"] or "{}")
@@ -385,7 +390,9 @@ def coverage(job_id: str, conn: Conn, who: Reader) -> CoverageView:
         out.append(WindowCoverage(
             source_id=cp["source_id"], start=cp["window_start"], end=cp["window_end"],
             state="examined" if complete else "incomplete", committed_at=cp["committed_at"],
-            events=meta.get("events"), invalid_rows=meta.get("invalid_rows"),
+            events=meta.get("events") if complete else None,
+            events_observed=None if complete else meta.get("events"),
+            reason="before_retention" if meta.get("before_retention") else None, invalid_rows=meta.get("invalid_rows"),
             source_rejected=meta.get("source_rejected"), subjects_incomplete=meta.get("subjects_incomplete"),
             truncated=meta.get("truncated")))
     touched = {(c.source_id, w.start.date()) for c in out for w in day_windows(Interval(start=c.start, end=c.end), "")}
@@ -394,7 +401,7 @@ def coverage(job_id: str, conn: Conn, who: Reader) -> CoverageView:
             if (src, w.start.date()) not in touched:
                 out.append(WindowCoverage(source_id=src, start=w.start, end=w.end, state="not_committed"))
     return CoverageView(job_id=job_id, state="available",
-                        windows=tuple(sorted(out, key=lambda c: (c.source_id, c.start))))
+                        windows=tuple(sorted(out, key=lambda c: (c.source_id, c.start))), sources=sources)
 
 
 # Event explorer --------------------------------------------------------------------------------------------

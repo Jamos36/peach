@@ -22,7 +22,7 @@ messages are never logged or stored; only codes and type names are.
 import json
 import os
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 
 from argus.contracts import JobState, RunPlan
 from argus.db import retention_expiry, ts
+from argus.jobs.budgets import effective_plan
 
 from .logs import event
 
@@ -118,6 +119,18 @@ class Window:
 
 
 Meta = Mapping[str, int | float | bool | None]
+ANALYST_PAUSED = "analyst_paused"
+
+
+@dataclass(frozen=True)
+class SubjectCoverage:
+    """One subject's coverage of a committed window (05C): state code, measured events (None unless
+    examined) and reason code. Never record values."""
+
+    subject_ref: str
+    state: str
+    events: int | None = None
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,7 +161,9 @@ class JobContext:
         self.job_id: str = row["id"]
         self.kind: str = row["kind"]
         self.attempt: int = row["attempt"]
-        self.plan = plan
+        with worker.db.transaction() as conn:
+            # 05C: the latest analyst budget revision applies from this start (the stored plan is unchanged)
+            self.plan = effective_plan(conn, self.job_id, plan)
         self.run_id = plan.run_id
         self._scratch = scratch
 
@@ -184,16 +199,19 @@ class JobContext:
         return False
 
     def raise_if_cancelled(self) -> None:
-        """Call between windows. Renews the lease; raises LeaseLost, Cancelled or Interrupted."""
+        """Call between windows. Renews the lease; raises LeaseLost, Cancelled, JobPaused (an analyst pause
+        request, code analyst_paused) or Interrupted."""
         if not self._worker.heartbeat():
             raise LeaseLost
         with self._worker.db.transaction() as conn:
-            row = conn.execute("SELECT state, lease_owner, cancel_requested_at FROM jobs WHERE id = ?",
-                               (self.job_id,)).fetchone()
+            row = conn.execute("SELECT state, lease_owner, cancel_requested_at, pause_requested_at FROM jobs "
+                               "WHERE id = ?", (self.job_id,)).fetchone()
         if row["state"] != JobState.running or row["lease_owner"] != self._worker.instance_id:
             raise LeaseLost
         if row["cancel_requested_at"] is not None:
             raise Cancelled
+        if row["pause_requested_at"] is not None:
+            raise JobPaused(ANALYST_PAUSED)
         if self._worker.stopping:
             raise Interrupted
 
@@ -209,10 +227,12 @@ class JobContext:
     def is_committed(self, window: Window) -> bool:
         return window.key in self.committed()
 
-    def commit_window(self, window: Window, meta: Meta, cursor: str | None = None) -> bool:
+    def commit_window(self, window: Window, meta: Meta, cursor: str | None = None,
+                      subjects: Sequence[SubjectCoverage] = ()) -> bool:
         """Atomically record a finished window with its result counts and advance measured progress.
 
-        Fenced by the job and worker leases (raises LeaseLost). Returns False if the window was already
+        `subjects` (05C, optional): per-subject coverage of the window, stored with the checkpoint and deleted
+        with it. Fenced by the job and worker leases (raises LeaseLost). Returns False if the window was already
         committed (nothing changes, nothing is double counted).
         """
         for key, value in meta.items():
@@ -235,6 +255,10 @@ class JobContext:
                          "expires_at, meta_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                          (self.job_id, window.source_id, ts(window.start), ts(window.end), cursor, ts(now),
                           retention_expiry(conn, "checkpoints", now), json.dumps(dict(meta), sort_keys=True)))
+            conn.executemany("INSERT INTO checkpoint_subjects (job_id, source_id, window_start, subject_ref, state, "
+                             "events, reason) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                             [(self.job_id, *window.key, s.subject_ref, s.state, s.events, s.reason)
+                              for s in subjects])
         return True
 
     def checkpoints(self, source_id: str) -> list["Checkpoint"]:
@@ -293,6 +317,14 @@ class JobContext:
         with self._worker.db.transaction() as conn:
             rows = conn.execute("SELECT name, amount FROM job_usage WHERE job_id = ?", (self.job_id,)).fetchall()
         return {r[0]: r[1] for r in rows}
+
+    def record_source_contact(self, source_id: str, failure: str | None = None) -> None:
+        """Source status (04D): the source answered (failure None) or failed with a payload-free code. Kept per
+        configured source, not per job; unknown source ids are ignored."""
+        from argus.db.source_status import record_contact
+
+        with self._worker.db.transaction() as conn:
+            record_contact(conn, source_id, "pipeline", self._worker.clock(), failure)
 
     def log(self, name: str, **fields: object) -> None:
         """Structured, payload-safe log line tagged with the job id (see argus.worker.logs)."""
