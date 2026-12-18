@@ -383,7 +383,7 @@ class _Parser:
         return ParsedCommand(
             record_id=record_id, family=raw.family, executable=c(raw.executable), command_line=c(command_line),
             tokens=tokens, operators=tuple(raw.ops),
-            script_refs=tuple(ScriptRef(kind=kd, value=c(v), via=via) for (kd, v), via in _first(raw.refs).items()),
+            script_refs=tuple(ScriptRef(kind=kd, value=c(v), via=c(via)) for (kd, v), via in _first(raw.refs).items()),
             indicators=_unique_codes(raw.indicators), truncation=tuple(dict.fromkeys(raw.trunc)),
             incomplete=incomplete, lineage=lineage,
             nested=tuple(self.finish(x, record_id) for x in raw.nested))

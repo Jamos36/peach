@@ -10,6 +10,7 @@ from starlette.exceptions import HTTPException
 
 from argus.api import (
     access,
+    alerts_routes,
     analytics_routes,
     correlation_routes,
     discovery_routes,
@@ -23,6 +24,7 @@ from argus.api import (
     settings_routes,
     timeline_routes,
 )
+from argus.alerts import LocalOnlyPublisher
 from argus.auth import is_configured, issue_setup_token
 from argus.contracts import ErrorEnvelope
 from argus.db import Database
@@ -84,6 +86,8 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
     app.state.adapter_factory = default_factory
     # Identity directory provider for sources with subject_identity "directory"; none is configured yet.
     app.state.identity_directory = None
+    # Alert publication boundary (15A): local only. No external publisher exists; see argus.alerts.publish.
+    app.state.alert_publisher = LocalOnlyPublisher()
 
     def directory():
         return app.state.identity_directory() if app.state.identity_directory else None
@@ -114,7 +118,7 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
     install_error_handlers(app)
     # runs before investigations: its fixed paths (/investigations/sources) precede /investigations/{job_id}.
     for module in (routes, access, scopes, runs, investigations, settings_routes, analytics_routes,
-                   discovery_routes, correlation_routes, selections, timeline_routes, run_control):
+                   discovery_routes, correlation_routes, selections, timeline_routes, run_control, alerts_routes):
         app.include_router(module.router)
     dist = settings.frontend_dist
     if dist is not None and (Path(dist) / "index.html").is_file():

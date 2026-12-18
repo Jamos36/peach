@@ -46,7 +46,7 @@ _SCRYPT = {"n": 2**14, "r": 8, "p": 5}
 
 # Case-bound object kinds: table holding the object and its case_id column.
 SCOPED_TABLES = {"job": "jobs", "evidence": "retained_evidence", "export": "exports", "finding": "findings",
-                 "case": "cases", "scope": "scopes", "selection": "selections"}
+                 "case": "cases", "scope": "scopes", "selection": "selections", "alert": "alerts"}
 
 
 # Passwords -------------------------------------------------------------------------------------------------

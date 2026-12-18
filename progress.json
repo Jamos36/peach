@@ -184,5 +184,23 @@
   "status": "review",
   "note": "Correlation by identity/device/resource keys with configured windows, precision + per-source clock skew uncertainty, independence via lineage, dedup/copies count once, deterministic explanations with salted key digests, temporal-only never linked (co-occurrence context only), order 'indeterminate' within uncertainty, anchor expansion bounded with truncation flags, scope never widened; /correlation endpoints. Gated by 08A/04B/04C.",
   "evidence": "backend/tests/test_correlation_*.py (25)"
+ },
+ "05C": {
+  "owner": "Lumen",
+  "status": "review",
+  "note": "Guided/quick-start launch modes, run control (pause pending->paused at window boundary, resume, end), per-subject progress with unknown totals, per-subject gaps by day, budget revisions (raise-only, audited, spent never reset, applied at next start). Limitation: planner windows span all subjects of a source, so subjects finish together; committed data per subject is reviewable while running. Gated by 05B/04C.",
+  "evidence": "backend/tests/test_api_run_control.py (8); frontend runControl.test.tsx (6)"
+ },
+ "04D": {
+  "owner": "Sentinel",
+  "status": "site_pending",
+  "note": "source_status tracking (last success/failure from tests and pipeline), GET /sources/status with affected analyses and active investigations, coverage API null counts unless fully examined, retention floors (ES, SQL) -> before_retention absent days, REST 401/403 -> unauthorized, cross-connector conformance suite with 9 strict xfails documenting gaps (Splunk/REST/file retention; SQL/file unauthorized; ES/Splunk renamed subject field). Site: per-connector procedure in docs/validation/coverage_conformance.md.",
+  "evidence": "backend/tests/contract/test_coverage_conformance.py, test_source_status.py; docs/validation/coverage_conformance.md"
+ },
+ "08B": {
+  "owner": "Delphi",
+  "status": "review",
+  "note": "Recorded coverage policies (survey/deep/exhaustive/custom) with per-stage accounting (eligible/processed/sampled/skipped/truncated); 'exhaustive' label only when every declared stage complete with known denominators; seeded stratified exploration outside candidates; rare action n-gram mining; semantic retrieval interface (unavailable: no embedding client); machine vs model-review counts separate; endpoints coverage-policy/exploration/sequences. Gated by 08A/06B/07C.",
+  "evidence": "backend/tests/test_discovery_policy*.py, test_discovery_sequences.py"
  }
 }

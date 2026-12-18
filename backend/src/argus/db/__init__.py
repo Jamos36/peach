@@ -31,7 +31,7 @@ __all__ = [
 # Tables whose rows carry `expires_at` and are deleted once expired (analytics rows take the checkpoints expiry).
 # analytics_runs is kept: it holds only per-job status metadata, so an expired job reports "expired", not "not_run".
 EXPIRING_TABLES = ("sessions", "checkpoints", "findings", "retained_evidence", "exports", "login_throttle",
-                   "analytics_deviations", "analytics_changes", "analytics_context")
+                   "analytics_deviations", "analytics_changes", "analytics_context", "alerts")
 
 
 def now_utc() -> datetime:

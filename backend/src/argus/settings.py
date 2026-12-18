@@ -74,6 +74,12 @@ class Settings(BaseSettings):
     pipeline_memory_bytes: PositiveInt | None = None
     pipeline_batch_rows: PositiveInt | None = None
 
+    # Production publication of manual alerts (15A, Publication policy). Owner decision: stays False until the
+    # deployment owner authorizes production publication. While False every alert is a local test-mode draft and
+    # a request for production mode is refused (production_publication_disabled). Even when True, production
+    # needs a non-test run and the analyst's explicit choice per alert. Automated (rule) publication is 15B/15C.
+    alerts_production_enabled: bool = False
+
     @property
     def database_path(self) -> Path:
         return self.state_dir / "argus.sqlite3"
