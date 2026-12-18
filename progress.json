@@ -88,5 +88,11 @@
   "status": "done",
   "note": "Login/logout, first-admin form, setup pages for sources (secret ref picker, saved/connected/failed/unavailable states), secret references, models config, modules, retention (unset = site decision), diagnostics. Masked URL credentials, trust/allowlist checks, safe error rendering. Lead fixed two 01C blockers found here (SQLite cross-thread use; commit before response). Models page gated by inference module until 07A.",
   "evidence": "backend/tests/test_api_settings_*.py; frontend npm test (38 passed); live server check: login->me 10/10, 40 parallel requests 200, 0 thread errors"
+ },
+ "04A": {
+  "owner": "Delta",
+  "status": "review",
+  "note": "Polars event frames (schema v1, nulls/offset/mapping version kept; command-line text excluded), UTC day windows with atomic commits, invalid/failed/truncated windows become gaps never zeros, WindowBuffer spill to DuckDB in scratch, pause on memory/scratch limits, per-day features in scratch (expire with job). Gated by 03A/01D. Site: date-boundary reconciliation on a real export.",
+  "evidence": "backend/tests/test_pipeline_*.py (17 passed)"
  }
 }

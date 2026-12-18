@@ -1,0 +1,240 @@
+"""Worker runner: stream one source per UTC day window through Polars, commit counts, keep features in scratch.
+
+Windows are UTC days [d, d+1) clipped to the plan interval (D-003); an event at exactly 00:00:00 belongs to the
+new day and the original offset never moves an event to another day. Each window is one scoped SourceRequest, so
+resume re-requests only uncommitted windows.
+
+Per window, per requested subject, the coverage state is the worst of what the source reported and what the
+pipeline found:
+- invalid rows (outside the window, missing or out-of-scope subject, wrong source) are counted by reason, never
+  processed, and make the window `unknown` for their subject (or for every subject when unattributable);
+- rows the source rejected (`PageCounts.rejected > 0`) cannot be placed in a window: every subject is `unknown`;
+- a truncated page or truncated source coverage makes the window `truncated`;
+- no coverage reported for a subject: `unknown`.
+Counts are null in features unless the state is `examined`. Windows the source failed (`failed`,
+`unauthorized` or an adapter exception) are recorded as gaps in features and are not committed, so a resume
+retries them; the run then ends `partial`. Checkpoint metadata holds counts and flags only.
+"""
+
+import asyncio
+import contextlib
+import shutil
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
+
+import polars as pl
+
+from argus.adapters.file_export import FieldMapping, FileExportAdapter, FileFormat, ImportBounds, stage_file
+from argus.contracts import Budgets, CoverageRecord, CoverageState, Interval, SourceAdapter, SourceRequest
+from argus.settings import Settings
+from argus.worker import (
+    BudgetExhausted,
+    Cancelled,
+    JobContext,
+    JobFailed,
+    JobPaused,
+    JobStop,
+    Outcome,
+    Runner,
+    Window,
+    register_runner,
+)
+
+from .buffer import WindowBuffer
+from .features import ACTION_DAYS, SUBJECT_DAYS, write_window
+from .schema import to_frame
+
+KIND = "investigation.single_source"
+
+_S = CoverageState
+# worst first; a window's state per subject is the worst one observed
+_RANK = [_S.failed, _S.unauthorized, _S.truncated, _S.unknown, _S.absent, _S.sampled, _S.available, _S.examined]
+_FAILED = {_S.failed, _S.unauthorized}
+
+
+@dataclass(frozen=True)
+class SourceBinding:
+    """What a run needs for one source: the adapter and the frozen, already resolved scope."""
+
+    adapter: SourceAdapter
+    subject_refs: tuple[str, ...]
+    fields: tuple[str, ...]
+    tenant: str | None = None
+
+
+Binder = Callable[[JobContext, str], SourceBinding]
+
+
+def unbound(ctx: JobContext, source_id: str) -> SourceBinding:
+    """Default binder: the plan carries a scope reference, not resolved subjects or adapter inputs (05A)."""
+    raise JobFailed("adapter_unavailable")
+
+
+def day_windows(interval: Interval, source_id: str) -> list[Window]:
+    d = datetime.combine(interval.start.date(), time(), UTC)
+    out = []
+    while d < interval.end:
+        out.append(Window(source_id, max(d, interval.start), min(d + timedelta(days=1), interval.end)))
+        d += timedelta(days=1)
+    return out
+
+
+@dataclass
+class _Tally:
+    subjects: tuple[str, ...]
+    state: dict[str | None, tuple[CoverageState, str | None]] = field(default_factory=dict)
+    invalid: Counter[str] = field(default_factory=Counter)
+    source_rejected: int | None = 0
+    truncated: bool = False
+
+    def mark(self, subject: str | None, state: CoverageState, reason: str | None) -> None:
+        """Lower a subject's state (None: every subject)."""
+        for s in self.subjects if subject is None else (subject,):
+            cur = self.state.get(s)
+            if cur is None or _RANK.index(state) < _RANK.index(cur[0]):
+                self.state[s] = (state, reason)
+
+    def source_coverage(self, records: tuple[CoverageRecord, ...], window: Window) -> None:
+        for r in records:
+            if r.interval.start < window.end and window.start < r.interval.end and (
+                    r.subject_ref is None or r.subject_ref in self.subjects):
+                self.mark(r.subject_ref, r.state, r.reason)
+
+
+def _invalid_reason(source_id: str, subjects: tuple[str, ...], window: Window) -> pl.Expr:
+    c = pl.col
+    return (pl.when(c("source_id") != source_id).then(pl.lit("wrong_source"))
+            .when(c("subject_ref").is_null()).then(pl.lit("missing_subject"))
+            .when(~c("subject_ref").is_in(list(subjects))).then(pl.lit("outside_scope"))
+            .when((c("ts_utc") < window.start) | (c("ts_utc") >= window.end)).then(pl.lit("outside_window"))
+            .otherwise(None))
+
+
+async def _stream(ctx: JobContext, b: SourceBinding, request: SourceRequest, window: Window, buf: WindowBuffer,
+                  tally: _Tally, batch_rows: int) -> None:
+    reason = _invalid_reason(window.source_id, b.subject_refs, window)
+    async for page in b.adapter.stream_pages(request):
+        ctx.raise_if_cancelled()
+        ctx.spend("rows", page.counts.returned)
+        if page.counts.rejected is None:
+            tally.source_rejected = None
+        elif page.counts.rejected:
+            tally.source_rejected = None if tally.source_rejected is None else \
+                tally.source_rejected + page.counts.rejected
+            tally.mark(None, _S.unknown, "source_rejected_rows")
+        if page.truncated:
+            tally.truncated = True
+            tally.mark(None, _S.truncated, "source_truncated")
+        tally.source_coverage(page.coverage, window)
+        for i in range(0, len(page.events), batch_rows):
+            df = to_frame(page.events[i:i + batch_rows]).with_columns(reason.alias("_invalid"))
+            bad = df.filter(pl.col("_invalid").is_not_null())
+            for subject, why in bad.select("subject_ref", "_invalid").iter_rows():
+                tally.invalid[why] += 1
+                tally.mark(subject if subject in b.subject_refs else None, _S.unknown, f"invalid_{why}")
+            good = df.filter(pl.col("_invalid").is_null()).drop("_invalid")
+            if good.height:
+                buf.add(good)
+
+
+def _subject_days(window: Window, subjects: tuple[str, ...], counts: pl.DataFrame, tally: _Tally) -> pl.DataFrame:
+    by = {r["subject_ref"]: r for r in counts.iter_rows(named=True)}
+    rows = []
+    for s in subjects:
+        state, why = tally.state.get(s, (_S.unknown, "no_source_coverage"))
+        seen = by.get(s, {"events": 0, "unique_resources": 0, "mapping_versions": []})
+        ok = state is _S.examined
+        rows.append((window.source_id, window.start, window.end, s, seen["events"] if ok else None,
+                     seen["events"], seen["unique_resources"] if ok else None, seen["mapping_versions"],
+                     state.value, why))
+    return pl.DataFrame(rows, schema=SUBJECT_DAYS, orient="row")
+
+
+def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, windows: list[Window],
+                   batch_rows: int, memory_bytes: int) -> tuple[int, int]:
+    """Process uncommitted windows of one source. Returns (failed windows, incomplete subject-days)."""
+    failed = incomplete = 0
+    max_rows = ctx.plan.budgets.max_rows
+    for n, w in enumerate(windows):
+        ctx.raise_if_cancelled()
+        if ctx.is_committed(w):
+            continue
+        budget = Budgets()
+        if max_rows is not None:
+            left = max_rows - ctx.spent("rows")
+            if left <= 0:
+                raise BudgetExhausted
+            budget = Budgets(max_rows=left)
+        request = SourceRequest(run_id=ctx.run_id, source_id=source_id, subject_refs=binding.subject_refs,
+                                tenant=binding.tenant, fields=binding.fields,
+                                interval=Interval(start=w.start, end=w.end), budget=budget, page_size=batch_rows)
+        buf = WindowBuffer(ctx.scratch_dir / "pipeline" / "spill" / f"w{n}",
+                           memory_bytes, ctx.check_scratch)
+        tally = _Tally(binding.subject_refs)
+        ctx.spend("source_requests", 1)
+        try:
+            asyncio.run(_stream(ctx, binding, request, w, buf, tally, batch_rows))
+        except Cancelled:
+            with contextlib.suppress(Exception):
+                asyncio.run(binding.adapter.cancel(ctx.run_id))
+            raise
+        except JobStop:
+            raise
+        except Exception as e:  # noqa: BLE001 - a source failure is a gap; only the type name is logged
+            ctx.log("pipeline.window_failed", error_type=type(e).__name__)
+            tally.mark(None, _S.failed, "source_error")
+        try:
+            counts, actions = buf.summarize()
+        finally:
+            shutil.rmtree(buf.spill_dir, ignore_errors=True)  # spill parts never outlive their window
+        subject_days = _subject_days(w, binding.subject_refs, counts, tally)
+        action_days = actions.with_columns(pl.lit(source_id).alias("source_id"),
+                                           pl.lit(w.start).cast(ACTION_DAYS["window_start"]).alias("window_start"))
+        write_window(ctx, w, subject_days, action_days)
+        gaps = subject_days.filter(pl.col("coverage_state") != _S.examined.value).height
+        if any(st in _FAILED for st, _ in tally.state.values()):
+            failed += 1
+            continue
+        incomplete += gaps
+        ctx.commit_window(w, {"events": int(counts["events"].sum()), "invalid_rows": tally.invalid.total(),
+                              "source_rejected": tally.source_rejected, "subjects": len(binding.subject_refs),
+                              "subjects_incomplete": gaps, "truncated": tally.truncated, "spilled": buf.spilled})
+    return failed, incomplete
+
+
+def run(ctx: JobContext, settings: Settings, binder: Binder = unbound) -> Outcome:
+    memory_bytes, batch_rows = settings.pipeline_memory_bytes, settings.pipeline_batch_rows
+    if memory_bytes is None or batch_rows is None:
+        raise JobPaused("pipeline_limits_unset")
+    plan_windows = {src: day_windows(ctx.plan.interval, src) for src in ctx.plan.source_ids}
+    ctx.set_windows_total(sum(len(w) for w in plan_windows.values()))
+    failed = incomplete = 0
+    for src, windows in plan_windows.items():
+        f, g = process_source(ctx, binder(ctx, src), src, windows, batch_rows, memory_bytes)
+        failed, incomplete = failed + f, incomplete + g
+    if failed or incomplete:
+        return Outcome.partial(f"{failed} windows failed and not committed; {incomplete} subject-days incomplete")
+    return Outcome.complete()
+
+
+def make_runner(settings: Settings, binder: Binder = unbound) -> Runner:
+    return Runner(run=lambda ctx: run(ctx, settings, binder), needs_scratch=True)
+
+
+def register(settings: Settings, binder: Binder = unbound) -> Runner:
+    """Register the runner for KIND. Called by whoever wires the worker (05A); not done at import."""
+    runner = make_runner(settings, binder)
+    register_runner(KIND, runner)
+    return runner
+
+
+def bind_file_export(settings: Settings, ctx: JobContext, source_id: str, original: Path, fmt: FileFormat,
+                     mapping: FieldMapping, bounds: ImportBounds, subject_refs: tuple[str, ...],
+                     fields: tuple[str, ...]) -> SourceBinding:
+    """Stage an authorized export into this run's scratch and bind it (the only adapter wired so far; 05A
+    supplies the designated file, approved mapping and resolved subjects). Other kinds: `unbound`."""
+    staged = stage_file(original, settings=settings, run_id=ctx.run_id, source_id=source_id, bounds=bounds)
+    return SourceBinding(FileExportAdapter(staged, fmt, mapping, bounds), subject_refs, fields)

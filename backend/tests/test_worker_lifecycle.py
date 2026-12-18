@@ -42,6 +42,7 @@ def test_complete_run_commits_windows_and_cleans_up(tmp_path):
     assert w.run_once() == job_id
     row = job(db, job_id)
     assert row["state"] == "complete" and row["windows_committed"] == 3 and row["windows_total"] == 3
+    assert row["error_code"] is None
     assert row["reason"] == "3 of 3 windows committed"
     assert _released(row) and not (s.scratch_dir / "run-1").exists()
     assert seen == [0, 1, 2] and audit_count(db, "job.claim", job_id) == 1

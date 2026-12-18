@@ -258,11 +258,11 @@ class Worker:
             outcome = runner.run(JobContext(self, row, plan, scratch))
             if not isinstance(outcome, Outcome) or outcome.state not in (JobState.complete, JobState.partial):
                 raise JobFailed("invalid_outcome")
-            target, note = outcome.state, outcome.note
+            target, code, note = outcome.state, None, outcome.note
         except LeaseLost:
             lease_lost = True  # another instance owns the job now; its recovery handles state and scratch
         except Cancelled:
-            target = JobState.cancelled
+            target, code = JobState.cancelled, None
         except Interrupted as e:
             target, code = JobState.paused, e.code
         except ScratchQuotaExceeded as e:
