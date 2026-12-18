@@ -1,0 +1,192 @@
+"""03A staging, bounds and field preview. Structural fixtures only (opaque tokens, a few inline rows)."""
+
+import hashlib
+import os
+import stat
+
+import pytest
+from pydantic import ValidationError
+
+from argus.adapters.file_export import (
+    FieldMapping,
+    FileFormat,
+    FileRejected,
+    ImportBounds,
+    preview_fields,
+    stage_file,
+)
+from argus.settings import Settings
+
+# Test-only bounds; production bounds are site configuration (P-007).
+BOUNDS = ImportBounds(
+    max_file_bytes=10_000,
+    max_rows=100,
+    max_record_bytes=200,
+    max_field_chars=50,
+    max_fields=10,
+    max_page_size=2,
+)
+CSV = FileFormat(kind="csv", encoding="utf-8", delimiter=",", quotechar='"')
+JSONL = FileFormat(kind="jsonl", encoding="utf-8")
+
+
+def _original(tmp_path, text, name="export.csv"):
+    d = tmp_path / "orig"
+    d.mkdir(exist_ok=True)
+    p = d / name
+    p.write_text(text, encoding="utf-8")
+    p.chmod(0o444)
+    return p
+
+
+def _stage(tmp_path, original, bounds=BOUNDS, run_id="run-1"):
+    return stage_file(
+        original,
+        settings=Settings(scratch_dir=tmp_path / "scratch"),
+        run_id=run_id,
+        source_id="src-1",
+        bounds=bounds,
+    )
+
+
+def test_stage_copies_into_run_scratch_and_verifies_hash(tmp_path):
+    original = _original(tmp_path, "ts,subj\n2026-01-01T00:00:00Z,subj-a\n")
+    staged = _stage(tmp_path, original)
+    assert staged.path.is_relative_to(tmp_path / "scratch" / "run-1")
+    assert staged.path != original
+    assert staged.sha256 == hashlib.sha256(original.read_bytes()).hexdigest()
+    assert hashlib.sha256(staged.path.read_bytes()).hexdigest() == staged.sha256
+    assert staged.size == original.stat().st_size
+
+
+def test_cleanup_removes_staged_copy_and_preserves_original(tmp_path):
+    original = _original(tmp_path, "ts,subj\n2026-01-01T00:00:00Z,subj-a\n")
+    before = (
+        hashlib.sha256(original.read_bytes()).hexdigest(),
+        stat.S_IMODE(original.stat().st_mode),
+        original.stat().st_mtime_ns,
+    )
+    staged = _stage(tmp_path, original)
+    (staged.scratch / "extra.tmp").write_text("x", encoding="utf-8")
+    staged.cleanup()
+    assert not staged.scratch.exists()
+    assert original.exists()
+    after = (
+        hashlib.sha256(original.read_bytes()).hexdigest(),
+        stat.S_IMODE(original.stat().st_mode),
+        original.stat().st_mtime_ns,
+    )
+    assert after == before
+    staged.cleanup()  # idempotent
+
+
+def test_stage_refuses_oversize_file_and_leaves_no_copy(tmp_path):
+    original = _original(tmp_path, "ts,subj\n" + "x" * 100 + "\n")
+    small = BOUNDS.model_copy(update={"max_file_bytes": 50})
+    with pytest.raises(FileRejected) as e:
+        _stage(tmp_path, original, bounds=small)
+    assert e.value.reason == "file_too_large"
+    assert not any((tmp_path / "scratch").rglob("export.csv"))
+
+
+def test_stage_refuses_missing_or_non_regular_file(tmp_path):
+    with pytest.raises(FileRejected):
+        _stage(tmp_path, tmp_path / "absent.csv")
+    with pytest.raises(FileRejected):
+        _stage(tmp_path, tmp_path)
+
+
+@pytest.mark.parametrize("run_id", ["../x", "a/b", ".", ""])
+def test_stage_rejects_path_like_run_ids(tmp_path, run_id):
+    original = _original(tmp_path, "ts,subj\n")
+    with pytest.raises(ValueError):
+        _stage(tmp_path, original, run_id=run_id)
+
+
+def test_bounds_have_no_defaults():
+    with pytest.raises(ValidationError):
+        ImportBounds()
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"kind": "csv", "encoding": "utf-8"},  # csv needs explicit delimiter and quote
+        {"kind": "csv", "encoding": "utf-8", "delimiter": ",,", "quotechar": '"'},
+        {"kind": "csv", "encoding": "utf-8", "delimiter": ",", "quotechar": ","},
+        {"kind": "jsonl", "encoding": "utf-16"},  # not ASCII compatible
+        {"kind": "jsonl", "encoding": "no-such-codec"},
+        {"kind": "jsonl", "encoding": "utf-8", "delimiter": ","},
+    ],
+)
+def test_format_must_be_explicit_and_supported(kw):
+    with pytest.raises(ValidationError):
+        FileFormat(**kw)
+
+
+MAP = {
+    "id": "map-1",
+    "version": "1",
+    "approved": True,
+    "approved_by": "reviewer-1",
+    "timestamp_field": "ts",
+    "subject_field": "subj",
+    "timestamp_formats": ("iso8601",),
+    "precision": "second",
+}
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {},  # neither timezone nor offset declaration
+        {"timezone": "UTC", "timestamps_carry_offset": True},  # both
+        {"timezone": "Not/AZone"},
+        {"timezone": "UTC", "approved_by": None},  # approval needs an approver reference
+        {"timezone": "UTC", "fields": {"nonsense": "col"}},
+    ],
+)
+def test_mapping_validation(kw):
+    with pytest.raises(ValidationError):
+        FieldMapping(**(MAP | kw))
+
+
+def test_mapping_version_label():
+    m = FieldMapping(**MAP, timezone="UTC")
+    assert m.mapping_version == "map-1:1"
+
+
+def test_preview_lists_fields_types_and_truncated_examples(tmp_path):
+    original = _original(
+        tmp_path,
+        "ts,subj,res,n\n"
+        "2026-01-01T00:00:00Z,subj-a,res-1,1\n"
+        "2026-01-01T01:00:00Z,subj-a,res-1234567890,2\n"
+        "2026-01-01T02:00:00Z,subj-b,,x\n",
+    )
+    staged = _stage(tmp_path, original)
+    pv = preview_fields(staged, CSV, BOUNDS, sample_rows=10, examples=2, max_value_chars=6)
+    assert pv.transient is True
+    assert [f.name for f in pv.fields] == ["ts", "subj", "res", "n"]
+    by = {f.name: f for f in pv.fields}
+    assert by["ts"].kinds == ("timestamp",)
+    assert by["n"].kinds == ("integer", "string")
+    assert by["res"].examples == ("res-1", "res-12")  # second value cut to 6 chars
+    assert by["res"].examples_truncated is True
+    assert by["res"].empty == 1
+    assert by["subj"].examples == ("subj-a", "subj-b")
+    assert pv.rows_sampled == 3
+
+
+def test_preview_respects_sample_size_for_jsonl(tmp_path):
+    lines = "".join(f'{{"ts": "2026-01-01T00:00:0{i}Z", "k{i}": {i}}}\n' for i in range(5))
+    staged = _stage(tmp_path, _original(tmp_path, lines, "export.jsonl"))
+    pv = preview_fields(staged, JSONL, BOUNDS, sample_rows=2, examples=3, max_value_chars=20)
+    assert pv.rows_sampled == 2
+    assert [f.name for f in pv.fields] == ["ts", "k0", "k1"]
+    assert {f.name: f.kinds for f in pv.fields}["k1"] == ("integer",)
+
+
+def test_staged_copy_is_not_world_readable(tmp_path):
+    staged = _stage(tmp_path, _original(tmp_path, "ts,subj\n"))
+    assert stat.S_IMODE(os.stat(staged.path).st_mode) & 0o077 == 0
