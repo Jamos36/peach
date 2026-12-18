@@ -7,12 +7,16 @@ from fastapi import APIRouter, Depends, Header, Response
 from pydantic import Field
 
 from argus.auth import Conn, Principal, load_in_scope, require
-from argus.contracts import Contract, ErrorEnvelope, IllegalTransition, JobState, RunPlan
+from argus.contracts import Contract, ErrorEnvelope, IllegalTransition, JobState, RunPlan, transition
 from argus.db import audit
 from argus.jobs import (
+    WORKER_OWNED,
     IdempotencyConflict,
     Investigation,
+    RunIdConflict,
+    cancel_job,
     create_job,
+    get_job,
     list_jobs_for_user,
     set_state,
     to_investigation,
@@ -49,6 +53,8 @@ def launch(body: Launch, response: Response, conn: Conn, who: Writer,
         row, created = create_job(conn, body.case_id, body.plan, who.user_id, idempotency_key)
     except IdempotencyConflict:
         raise ApiError(409, "idempotency_conflict", "Idempotency-Key was used for a different request") from None
+    except RunIdConflict:
+        raise ApiError(409, "run_id_conflict", "run_id is already used by another job") from None
     if created:
         audit(conn, who.user_id, "job.create", "job", row["id"], "created")
     else:
@@ -67,13 +73,37 @@ def investigation(job_id: str, conn: Conn, who: Reader) -> Investigation:
 
 
 @router.post("/investigations/{job_id}/transitions")
-def move(job_id: str, body: TransitionRequest, conn: Conn, who: Writer) -> Investigation:
+def move(job_id: str, body: TransitionRequest, response: Response, conn: Conn, who: Writer) -> Investigation:
+    """Analyst-driven changes (estimate, queue, resume, pause a queued job). Running and its outcomes belong
+    to the worker; target `cancelled` behaves like POST .../cancel."""
+    if body.target == JobState.cancelled:
+        return cancel(job_id, response, conn, who)
     load_in_scope(conn, who, "job", job_id, action="transition")
     try:
+        if body.target in WORKER_OWNED:
+            transition(JobState(get_job(conn, job_id)["state"]), body.target)  # illegal_transition first
+            raise ApiError(409, "worker_owned_state", "only the worker sets this state")
+        if body.target == JobState.paused and get_job(conn, job_id)["state"] == JobState.running:
+            raise ApiError(409, "worker_owned_state", "a running job pauses only through the worker")
         row = set_state(conn, job_id, body.target, body.reason)
     except IllegalTransition:
         raise ApiError(409, "illegal_transition", "transition not allowed from the current state") from None
     audit(conn, who.user_id, f"job.{body.target}", "job", job_id, "granted")
+    return to_investigation(row)
+
+
+@router.post("/investigations/{job_id}/cancel", responses={202: {"model": Investigation}})
+def cancel(job_id: str, response: Response, conn: Conn, who: Writer) -> Investigation:
+    """Cancel a job. Idempotent. A running job answers 202 with cancel_requested until the worker stops it,
+    cleans its scratch and releases its lease."""
+    load_in_scope(conn, who, "job", job_id, action="job.cancel")
+    try:
+        row, pending = cancel_job(conn, job_id)
+    except IllegalTransition:
+        raise ApiError(409, "illegal_transition", "transition not allowed from the current state") from None
+    audit(conn, who.user_id, "job.cancel", "job", job_id, "requested" if pending else "granted")
+    if pending:
+        response.status_code = 202
     return to_investigation(row)
 
 

@@ -32,7 +32,8 @@ class Retention(Contract):
 class RunPlan(Contract):
     """Approved scope of one run. Immutable; config_hash covers everything except run_id."""
 
-    run_id: str = Field(min_length=1)
+    # Also the scratch directory name (<scratch_dir>/<run_id>), so it must be a plain path component.
+    run_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
     purpose: str = Field(min_length=1)
     actor: str = Field(min_length=1)
     scope_ref: str = Field(min_length=1)

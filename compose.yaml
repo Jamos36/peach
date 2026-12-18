@@ -2,6 +2,8 @@
 # Required before `docker compose up -d`:
 #   ARGUS_HOST_ROOT     host directory holding config/ secrets/ findings/ state/ (e.g. /srv/argus)
 #   ARGUS_SCRATCH_SIZE  bound for per-job scratch, e.g. 4g (site budget; no default ships)
+#   ARGUS_SCRATCH_QUOTA_BYTES / ARGUS_SCRATCH_TOTAL_BYTES  worker quotas in bytes (per job / all jobs);
+#                       must fit inside ARGUS_SCRATCH_SIZE. While unset, jobs needing scratch stay paused.
 # Optional: ARGUS_VERSION (image tag), ARGUS_BIND (host address, default 127.0.0.1), ARGUS_PORT (8000).
 # Updates are manual: load the new image, change ARGUS_VERSION, `docker compose up -d`. No updater runs.
 name: argus
@@ -17,6 +19,8 @@ services:
     ports:
       - "${ARGUS_BIND:-127.0.0.1}:${ARGUS_PORT:-8000}:8000"
     environment:
+      ARGUS_SCRATCH_QUOTA_BYTES: ${ARGUS_SCRATCH_QUOTA_BYTES:?set ARGUS_SCRATCH_QUOTA_BYTES}
+      ARGUS_SCRATCH_TOTAL_BYTES: ${ARGUS_SCRATCH_TOTAL_BYTES:?set ARGUS_SCRATCH_TOTAL_BYTES}
       ARGUS_EGRESS_ALLOWLIST: "[]"   # application-level egress allowlist; empty denies all
     volumes:
       - {type: bind, source: "${ARGUS_HOST_ROOT:?set ARGUS_HOST_ROOT}/config", target: /var/argus/config, read_only: true}

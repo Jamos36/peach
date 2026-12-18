@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { Link } from "react-router";
-import type { ModuleStatus } from "../api/client";
+import type { Check, CheckCode, Connection, ModuleStatus, SecretState } from "../api/client";
 import { investigationBlocker, sourceModules, STATUS_LABEL, useModules } from "../modules";
 import { Icon } from "./Icon";
 
@@ -77,5 +77,74 @@ export function EmptyState({ title, children }: { title: string; children: React
       <h2 id="empty-title">{title}</h2>
       {children}
     </section>
+  );
+}
+
+/** A failure as code and safe message (plus invalid field paths). Never a response body or submitted value. */
+export function ErrorText({ error }: { error: { code: string; message: string; fields: string[] } }) {
+  return (
+    <>
+      <code className="error-code">{error.code}</code> {error.message}
+      {error.fields.length > 0 && <> (check: {error.fields.map((f) => f.replace(/^body\./, "")).join(", ")})</>}
+    </>
+  );
+}
+
+type Tone = "ok" | "warn" | "danger" | "off";
+
+export function Chip({ tone, title, children }: { tone: Tone; title?: string; children: ReactNode }) {
+  return <span className={`badge badge-${tone}`} title={title}>{children}</span>;
+}
+
+export function formatTime(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** Saved (stored, not tested since) is never shown as connected. */
+export function ConnectionChip({ connection: c }: { connection: Connection }) {
+  if (c.state === "saved")
+    return <span className="chip-row"><Chip tone="off">Saved</Chip><Chip tone="off">Not tested</Chip></span>;
+  if (c.state === "connected")
+    return <Chip tone="ok">Connected {c.checked_at ? formatTime(c.checked_at) : ""}</Chip>;
+  const label = c.state === "failed" ? "Failed" : "Unavailable";
+  return (
+    <span className="chip-row">
+      <Chip tone={c.state === "failed" ? "danger" : "warn"}>{label}: {c.code}</Chip>
+      <span className="chip-note">{c.message}</span>
+    </span>
+  );
+}
+
+const CHECK_LABEL: Record<CheckCode, string> = {
+  missing_trust_configuration: "Missing trust configuration",
+  not_allowlisted: "Not allowlisted",
+  plain_http_not_allowed: "Plain HTTP not allowed",
+  credentials_in_url: "Credentials in URL",
+  invalid_url: "Invalid URL",
+  secret_missing: "Secret file missing",
+};
+
+export function CheckChips({ checks, detailed }: { checks: Check[]; detailed?: boolean }) {
+  if (checks.length === 0) return <span className="muted">None</span>;
+  return (
+    <ul className="check-list">
+      {checks.map((c) => (
+        <li key={c.code + c.message}>
+          <Chip tone="warn" title={c.message}>{CHECK_LABEL[c.code] ?? c.code}</Chip>
+          {detailed && <span className="chip-note">{c.message}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A secret reference by name with whether the mounted file exists. The value itself never reaches the browser. */
+export function SecretRef({ name, state }: { name: string | null; state: SecretState }) {
+  if (!name) return <span className="muted">None</span>;
+  return (
+    <span className="chip-row">
+      <code>{name}</code>
+      {state === "present" ? <Chip tone="ok">File present</Chip> : <Chip tone="danger">File missing</Chip>}
+    </span>
   );
 }

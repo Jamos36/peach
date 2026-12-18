@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router";
-import { api, ApiError, type ModulesResponse } from "./api/client";
+import { api, ApiError, setUnauthenticatedHandler, type ModulesResponse, type User } from "./api/client";
 import { Brand, Shell } from "./components/Shell";
 import { ModulesContext } from "./modules";
 import { AppRoutes } from "./routes";
+import { Login } from "./pages/Login";
 import { SetupRequired } from "./pages/Setup";
 
 type Boot =
   | { state: "loading" }
-  | { state: "ready"; data: ModulesResponse }
+  | { state: "ready"; data: ModulesResponse; user: User }
   | { state: "setup" }
+  | { state: "login" }
   | { state: "error"; title: string; message: string };
 
 function Frame({ children, busy }: { children: ReactNode; busy?: boolean }) {
@@ -26,14 +28,21 @@ export function App() {
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((a) => a + 1), []);
 
+  // Any request answered `unauthenticated` (expired or missing session) returns to sign-in, keeping the URL.
+  useEffect(() => {
+    setUnauthenticatedHandler(() => setBoot({ state: "login" }));
+    return () => setUnauthenticatedHandler(null);
+  }, []);
+
   useEffect(() => {
     const ctrl = new AbortController();
     setBoot({ state: "loading" });
-    api.modules(ctrl.signal).then(
-      (data) => setBoot({ state: "ready", data }),
+    Promise.all([api.modules(ctrl.signal), api.me(ctrl.signal)]).then(
+      ([data, user]) => setBoot({ state: "ready", data, user }),
       (err: unknown) => {
         if (ctrl.signal.aborted) return;
         if (err instanceof ApiError && err.setupRequired) setBoot({ state: "setup" });
+        else if (err instanceof ApiError && err.unauthenticated) setBoot({ state: "login" });
         else if (err instanceof ApiError)
           setBoot({ state: "error", title: "The server rejected the module request", message: `${err.code}: ${err.message}` });
         else setBoot({ state: "error", title: "Cannot reach the ARGUS server", message: (err as Error).message });
@@ -41,6 +50,10 @@ export function App() {
     );
     return () => ctrl.abort();
   }, [attempt]);
+
+  const logout = useCallback(() => {
+    api.logout().then(() => setBoot({ state: "login" }), () => retry());
+  }, [retry]);
 
   if (boot.state === "loading")
     return <Frame busy><p className="muted">Loading modules from the server…</p></Frame>;
@@ -55,11 +68,14 @@ export function App() {
       </Frame>
     );
 
+  if (boot.state === "login")
+    return <Frame><Login onSignedIn={retry} /></Frame>;
+
   if (boot.state === "setup")
     return (
       <Frame>
         <Routes>
-          <Route path="/setup" element={<SetupRequired onRetry={retry} />} />
+          <Route path="/setup" element={<SetupRequired onDone={retry} />} />
           <Route path="*" element={<Navigate to="/setup" replace />} />
         </Routes>
       </Frame>
@@ -67,7 +83,7 @@ export function App() {
 
   return (
     <ModulesContext.Provider value={boot.data}>
-      <Shell>
+      <Shell user={boot.user} onLogout={logout}>
         <AppRoutes />
       </Shell>
     </ModulesContext.Provider>

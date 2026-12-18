@@ -121,7 +121,8 @@ def get_conn(request: Request) -> Iterator[sqlite3.Connection]:
         yield conn
 
 
-Conn = Annotated[sqlite3.Connection, Depends(get_conn)]
+# scope="function": commit/close before the response is sent, so a follow-up request sees the writes.
+Conn = Annotated[sqlite3.Connection, Depends(get_conn, scope="function")]
 
 
 def request_token(request: Request) -> str | None:

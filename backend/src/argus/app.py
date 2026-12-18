@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -6,12 +7,13 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from argus.api import access, install_error_handlers, investigations, routes
+from argus.api import access, install_error_handlers, investigations, routes, settings_routes
 from argus.auth import is_configured
 from argus.contracts import ErrorEnvelope
 from argus.db import Database
 from argus.registry import ModuleRegistry
 from argus.settings import Settings
+from argus.worker import Worker
 
 # Reachable while unconfigured (no admin yet). Everything else under /api answers setup_required.
 _UNCONFIGURED_OPEN = ("/api/v1/health", "/api/v1/version")
@@ -39,7 +41,19 @@ class _Spa(StaticFiles):
 def create_app(settings: Settings | None = None, registry: ModuleRegistry | None = None) -> FastAPI:
     """Build the API. Interactive docs are off (they load assets from public CDNs); the spec stays available."""
     settings = settings or Settings()
-    app = FastAPI(title="ARGUS", openapi_url="/api/v1/openapi.json", docs_url=None, redoc_url=None)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        # One background worker per process; the database worker lease keeps it to one active per deployment.
+        worker = Worker(settings, app.state.db) if settings.worker_in_process else None
+        if worker:
+            worker.start_thread()
+        yield
+        if worker:
+            worker.stop(timeout=settings.worker_lease_seconds)
+
+    app = FastAPI(title="ARGUS", openapi_url="/api/v1/openapi.json", docs_url=None, redoc_url=None,
+                  lifespan=lifespan)
     app.state.settings = settings
     app.state.registry = registry or ModuleRegistry.resolve(settings=settings)
     app.state.db = Database(settings.database_path)
@@ -62,7 +76,7 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
         return await call_next(request)
 
     install_error_handlers(app)
-    for module in (routes, access, investigations):
+    for module in (routes, access, investigations, settings_routes):
         app.include_router(module.router)
     dist = settings.frontend_dist
     if dist is not None and (Path(dist) / "index.html").is_file():

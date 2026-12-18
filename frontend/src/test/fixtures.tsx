@@ -25,15 +25,23 @@ export function modulesResponse(modules: ModuleState[]): ModulesResponse {
 }
 
 type Reply = { status?: number; body: unknown } | Error;
+type Replies = Record<string, Reply | ((init?: RequestInit) => Reply)>;
 
-/** Stub fetch with replies per /api/v1 path. Unlisted paths answer 404 with an error envelope. */
-export function stubApi(replies: Record<string, Reply | (() => Reply)>) {
-  const fn = vi.fn(async (input: RequestInfo | URL) => {
+export const adminUser = { user_id: "user-1", username: "admin-1", roles: ["admin"] };
+
+/**
+ * Stub fetch with replies keyed by "METHOD /path" or "/path" (any method) under /api/v1. GET /auth/me answers
+ * a signed-in admin unless overridden. Unlisted paths answer 404 with an error envelope.
+ */
+export function stubApi(replies: Replies) {
+  const all: Replies = { "/auth/me": { body: adminUser }, ...replies };
+  const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).replace(/^\/api\/v1/, "");
-    const entry = replies[path];
-    const reply = typeof entry === "function" ? entry() : entry;
+    const entry = all[`${init?.method ?? "GET"} ${path}`] ?? all[path];
+    const reply = typeof entry === "function" ? entry(init) : entry;
     if (reply instanceof Error) throw reply;
     if (!reply) return new Response(JSON.stringify({ code: "http_404", message: "Not Found" }), { status: 404 });
+    if (reply.status === 204) return new Response(null, { status: 204 });
     return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });
   });
   vi.stubGlobal("fetch", fn);

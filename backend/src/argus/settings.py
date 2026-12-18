@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from pydantic import PositiveInt, SecretStr
+from pydantic import PositiveFloat, PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _SECRET_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     # egress_http_allowlist.
     egress_allowlist: frozenset[str] = frozenset()
     egress_http_allowlist: frozenset[str] = frozenset()
+    # Internal CA bundle (PEM file) for TLS to sources and model endpoints. None: trust is not configured.
+    ca_bundle: Path | None = None
 
     # Client addresses allowed to create the first admin (local operator). Behind a container port mapping the
     # operator either runs setup inside the container or Ops lists the host-side address here.
@@ -38,6 +40,23 @@ class Settings(BaseSettings):
     # Optional modules the operator has enabled (JSON list in ARGUS_ENABLED_MODULES). Mandatory modules are
     # always enabled.
     enabled_modules: frozenset[str] = frozenset()
+
+    # Background worker (argus.worker). One active worker holds a lease in the database; a second process or
+    # an unclean restart waits for it. In-process: started by the API lifespan. Set false when running
+    # `python -m argus.worker` as a separate process instead.
+    worker_in_process: bool = True
+    worker_lease_seconds: PositiveFloat = 30.0
+    worker_poll_seconds: PositiveFloat = 2.0
+    purge_interval_seconds: PositiveFloat = 300.0
+    # Scratch quotas in bytes, per job and across all jobs (P-007: no production default). While either is
+    # unset the worker does not start jobs that need scratch and pauses them with code scratch_quota_unset.
+    scratch_quota_bytes: PositiveInt | None = None
+    scratch_total_bytes: PositiveInt | None = None
+    # Analysis pipeline (argus.pipeline, P-007: no production default). In-memory frame bytes buffered per window
+    # before spilling to DuckDB in the job scratch directory, and rows per converted batch / requested page.
+    # While either is unset pipeline jobs pause with code pipeline_limits_unset.
+    pipeline_memory_bytes: PositiveInt | None = None
+    pipeline_batch_rows: PositiveInt | None = None
 
     @property
     def database_path(self) -> Path:

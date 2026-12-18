@@ -1,39 +1,7 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, ApiError } from "../api/client";
+import { api, type DeploymentDiagnostics } from "../api/client";
 import { DataTable, type Column } from "../components/DataTable";
-import { Page } from "../components/ui";
-
-type Load<T> = { state: "loading" } | { state: "ok"; value: T } | { state: "error"; message: string };
-
-function useLoad<T>(fn: (signal: AbortSignal) => Promise<T>): [Load<T>, () => void] {
-  const [load, setLoad] = useState<Load<T>>({ state: "loading" });
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const ctrl = new AbortController();
-    setLoad({ state: "loading" });
-    fn(ctrl.signal).then(
-      (value) => setLoad({ state: "ok", value }),
-      (err: unknown) => {
-        if (ctrl.signal.aborted) return;
-        const message = err instanceof ApiError ? `${err.code}: ${err.message}` : (err as Error).message;
-        setLoad({ state: "error", message });
-      },
-    );
-    return () => ctrl.abort();
-  }, [fn, attempt]);
-  return [load, useCallback(() => setAttempt((a) => a + 1), [])];
-}
-
-function Result<T>({ load, retry, children }: { load: Load<T>; retry: () => void; children: (v: T) => ReactNode }) {
-  if (load.state === "loading") return <p className="muted" aria-busy="true">Checking…</p>;
-  if (load.state === "error")
-    return (
-      <p className="error-text" role="alert">
-        {load.message} <button type="button" className="link-button" onClick={retry}>Retry</button>
-      </p>
-    );
-  return <>{children(load.value)}</>;
-}
+import { Result, useLoad } from "../components/Load";
+import { Chip, Page } from "../components/ui";
 
 type Row = [string, string];
 const CONTRACT_COLS: Column<Row>[] = [
@@ -45,10 +13,54 @@ const CAP_COLS: Column<Row>[] = [
   { key: "mods", header: "Would be provided by", value: (r) => r[1] },
 ];
 
+type Mount = DeploymentDiagnostics["mounts"][number];
+const yesNo = (ok: boolean, yes: string, no: string, tone: "danger" | "off" = "danger") =>
+  ok ? <Chip tone="ok">{yes}</Chip> : <Chip tone={tone}>{no}</Chip>;
+const MOUNT_COLS: Column<Mount>[] = [
+  { key: "name", header: "Setting", value: (m) => m.name, render: (m) => <code>{m.name}</code> },
+  { key: "path", header: "Path", value: (m) => m.path, render: (m) => <code>{m.path}</code> },
+  { key: "exists", header: "Exists", value: (m) => String(m.exists), render: (m) => yesNo(m.exists, "Yes", "Missing") },
+  { key: "read", header: "Readable", value: (m) => String(m.readable), render: (m) => yesNo(m.readable, "Yes", "No") },
+  { key: "write", header: "Writable", value: (m) => String(m.writable), render: (m) => yesNo(m.writable, "Yes", "No", "off") },
+];
+const CA_LABEL = { not_configured: "Not configured", present: "Present", missing: "Configured file missing" } as const;
+
+function Deployment({ d }: { d: DeploymentDiagnostics }) {
+  return (
+    <>
+      <dl className="facts">
+        <dt>Database schema</dt>
+        <dd>
+          Version {d.schema_version} of {d.schema_expected}{" "}
+          {d.schema_version === d.schema_expected ? <Chip tone="ok">Current</Chip> : <Chip tone="danger">Migrations pending</Chip>}
+        </dd>
+        <dt>Internal CA bundle</dt>
+        <dd>
+          {d.ca_bundle === "present" ? <Chip tone="ok">Present</Chip> : <Chip tone="warn">Missing trust configuration</Chip>}{" "}
+          <span className="muted">{CA_LABEL[d.ca_bundle]} (<code>ARGUS_CA_BUNDLE</code>)</span>
+        </dd>
+        <dt>Egress allowlist</dt>
+        <dd>
+          {d.egress_allowlist_entries} entries; plain HTTP allowed for {d.egress_http_allowlist_entries}
+          {d.egress_allowlist_entries === 0 && <span className="muted"> (all outbound connections are denied)</span>}
+        </dd>
+        <dt>Modules</dt>
+        <dd>{Object.entries(d.module_status).map(([s, n]) => `${n} ${s.replace("_", " ")}`).join(", ")}</dd>
+        <dt>Enabled optional modules</dt>
+        <dd>{d.enabled_modules.length ? d.enabled_modules.map((m) => <code key={m}>{m}</code>) : <span className="muted">None</span>}</dd>
+      </dl>
+      <h3>Mounts</h3>
+      <DataTable caption="Mounted directories" columns={MOUNT_COLS} rows={d.mounts} rowKey={(m) => m.name}
+                 empty={<p>The server reports no mounts.</p>} />
+    </>
+  );
+}
+
 export function Diagnostics() {
   const [health, retryHealth] = useLoad(api.health);
   const [version, retryVersion] = useLoad(api.version);
   const [caps, retryCaps] = useLoad(api.capabilities);
+  const [deployment, retryDeployment] = useLoad(api.diagnostics);
   return (
     <Page title="Diagnostics">
       <section className="panel" aria-labelledby="diag-server">
@@ -59,6 +71,10 @@ export function Diagnostics() {
           <dt>Version</dt>
           <dd><Result load={version} retry={retryVersion}>{(v) => `${v.app_version} (API ${v.api_version})`}</Result></dd>
         </dl>
+      </section>
+      <section className="panel" aria-labelledby="diag-deploy">
+        <h2 id="diag-deploy">Deployment</h2>
+        <Result load={deployment} retry={retryDeployment}>{(d) => <Deployment d={d} />}</Result>
       </section>
       <section className="panel" aria-labelledby="diag-contracts">
         <h2 id="diag-contracts">Contracts</h2>

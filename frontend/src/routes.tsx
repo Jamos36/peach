@@ -3,12 +3,15 @@ import { Route, Routes, useLocation, useParams } from "react-router";
 import type { IconName } from "./components/Icon";
 import { findModule, owningModule, useModules } from "./modules";
 import { Diagnostics } from "./pages/Diagnostics";
+import { Models } from "./pages/Models";
 import { ModulesPage } from "./pages/Modules";
 import { ModuleView } from "./pages/ModuleView";
 import { NewInvestigation } from "./pages/NewInvestigation";
 import { NotFound } from "./pages/NotFound";
 import { Overview } from "./pages/Overview";
 import { Records } from "./pages/Records";
+import { Retention } from "./pages/Retention";
+import { Secrets } from "./pages/Secrets";
 import { SetupStatus } from "./pages/Setup";
 import { SourceDetail, Sources } from "./pages/Sources";
 import { Unavailable } from "./pages/Unavailable";
@@ -52,8 +55,11 @@ export const ROUTES: RouteDef[] = [
   { path: "/reports", module: "reports", label: "Reports", icon: "module", nav: "analysis", element: moduleView("reports", "Reports") },
   { path: "/setup", module: "core", label: "Setup", icon: "modules", element: <SetupStatus /> },
   { path: "/setup/sources", module: "core", label: "Sources", icon: "sources", nav: "setup", element: <Sources /> },
-  { path: "/setup/models", module: "inference", label: "Models", icon: "module", nav: "setup", element: moduleView("inference", "Models") },
+  { path: "/setup/secrets", module: "core", label: "Secret references", icon: "secrets", nav: "setup", element: <Secrets /> },
+  // Owned by the inference module in the manifest: the page opens once that module is available.
+  { path: "/setup/models", module: "inference", label: "Models", icon: "module", nav: "setup", element: <Models /> },
   { path: "/settings/modules", module: "core", label: "Modules", icon: "modules", nav: "setup", element: <ModulesPage /> },
+  { path: "/setup/retention", module: "core", label: "Retention", icon: "retention", nav: "setup", element: <Retention /> },
   { path: "/diagnostics", module: "core", label: "Diagnostics", icon: "diagnostics", nav: "setup", element: <Diagnostics /> },
 ];
 

@@ -3,6 +3,7 @@ import { NavLink, useLocation } from "react-router";
 import { isAvailable, useModules } from "../modules";
 import { NAV_GROUPS, ROUTES } from "../routes";
 import { Icon } from "./Icon";
+import type { User } from "../api/client";
 import { NewInvestigationAction } from "./ui";
 
 const COLLAPSE_KEY = "argus.nav.collapsed";
@@ -19,7 +20,7 @@ export function Brand() {
   return <span className="brand-name">ARGUS</span>;
 }
 
-export function Shell({ children }: { children: ReactNode }) {
+export function Shell({ children, user, onLogout }: { children: ReactNode; user: User; onLogout: () => void }) {
   const data = useModules();
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const { pathname } = useLocation();
@@ -79,6 +80,8 @@ export function Shell({ children }: { children: ReactNode }) {
       <div className="workspace">
         <header className="topbar">
           <NewInvestigationAction />
+          <span className="topbar-user">Signed in as <strong>{user.username}</strong></span>
+          <button type="button" className="button" onClick={onLogout}>Sign out</button>
         </header>
         <main id="main" tabIndex={-1}>
           {children}

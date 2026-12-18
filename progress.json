@@ -82,5 +82,11 @@
   "status": "site_pending",
   "note": "Declarative approved REST connectors: token refs, token/offset/Link pagination with max_pages, per-source token bucket, explicit timeouts, bounded retries rejected at validation if unbounded, same-origin redirects only, repeated page token -> truncated + actionable reason. Site: verify each real connector.",
   "evidence": "backend/tests/test_adapters_rest.py (44); docs/sources/rest.md"
+ },
+ "02B": {
+  "owner": "Lumen",
+  "status": "done",
+  "note": "Login/logout, first-admin form, setup pages for sources (secret ref picker, saved/connected/failed/unavailable states), secret references, models config, modules, retention (unset = site decision), diagnostics. Masked URL credentials, trust/allowlist checks, safe error rendering. Lead fixed two 01C blockers found here (SQLite cross-thread use; commit before response). Models page gated by inference module until 07A.",
+  "evidence": "backend/tests/test_api_settings_*.py; frontend npm test (38 passed); live server check: login->me 10/10, 40 parallel requests 200, 0 thread errors"
  }
 }

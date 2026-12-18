@@ -54,7 +54,9 @@ class Database:
         self.path = Path(path)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=30)
+        # Each connection serves one request/transaction but FastAPI may run sync dependencies and the
+        # endpoint on different threadpool threads.
+        conn = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         return conn

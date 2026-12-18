@@ -57,10 +57,10 @@ describe("backend states", () => {
   });
 
   it("routes every URL to the setup page when the server answers setup_required", async () => {
-    stubApi({ "/modules": { status: 403, body: { code: "setup_required", message: "setup required" } } });
+    stubApi({ "/modules": { status: 503, body: { code: "setup_required", message: "setup required" } } });
     renderAt("/alerts");
     expect(await screen.findByRole("heading", { level: 1, name: "Setup required" })).toBeTruthy();
-    expect(screen.getByText(/on the server host itself/)).toBeTruthy();
+    expect(screen.getByText(/browser on the server host/)).toBeTruthy();
     expect(screen.queryByRole("navigation")).toBeNull();
   });
 });

@@ -66,10 +66,15 @@ RAM. For a larger disk-backed bound, replace the tmpfs line with a bind mount of
 e.g. a loop file (`truncate -s 50G scratch.img && mkfs.ext4 scratch.img && mount -o loop scratch.img
 /srv/argus/scratch`) or an XFS project quota, owned by uid 10001.
 
+The worker enforces its own quotas inside that bound: `ARGUS_SCRATCH_QUOTA_BYTES` (per job) and
+`ARGUS_SCRATCH_TOTAL_BYTES` (all jobs). Both are site budgets with no shipped default; compose refuses to
+start without them, and the worker leaves scratch-using jobs paused (`scratch_quota_unset`) while unset.
+
 ## 3. Run
 
 ```bash
 export ARGUS_HOST_ROOT=/srv/argus ARGUS_SCRATCH_SIZE=4g ARGUS_VERSION=0.1.0
+export ARGUS_SCRATCH_QUOTA_BYTES=<per-job bytes> ARGUS_SCRATCH_TOTAL_BYTES=<total bytes>   # site budgets
 docker compose up -d
 docker compose ps                    # STATUS shows (healthy) once /api/v1/health answers 200
 ```
