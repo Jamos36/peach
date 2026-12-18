@@ -11,15 +11,15 @@ _SRC = {"source_adapter": (1,), "normalized_event": (1,), "coverage": (1,)}
 
 def _m(id: str, package: str, provides: set[str], analyses: tuple[str, ...], ui_routes: tuple[str, ...] = (),
        requires: set[str] = frozenset(), contracts: dict[str, tuple[int, ...]] | None = None,
-       kind: str = "optional") -> ModuleManifest:
+       kind: str = "optional", probe: str | None = None) -> ModuleManifest:
     return ModuleManifest(id=id, version="0.1.0", kind=kind, package=package, provides=frozenset(provides),
                           requires=frozenset(requires), contracts=contracts or {}, ui_routes=ui_routes,
-                          analyses=analyses)
+                          analyses=analyses, probe=probe)
 
 
-def _source(id: str, label: str) -> ModuleManifest:
-    return _m(id, f"argus.adapters.{id}", {f"source.{id}"}, (f"{label} retrieval",),
-              (f"/setup/sources/{id}",), contracts=_SRC)
+def _source(id: str, label: str, extra: set[str] = frozenset(), probe: str | None = None) -> ModuleManifest:
+    return _m(id, f"argus.adapters.{id}", {f"source.{id}", *extra}, (f"{label} retrieval",),
+              (f"/setup/sources/{id}",), contracts=_SRC, probe=probe)
 
 
 MANIFESTS: tuple[ModuleManifest, ...] = (
@@ -28,7 +28,9 @@ MANIFESTS: tuple[ModuleManifest, ...] = (
     _source("file_export", "File export (CSV, JSON, JSONL)"),
     _source("elastic", "Elasticsearch/OpenSearch"),
     _source("splunk", "Splunk"),
-    _source("sql", "SQL view"),
+    # Drivers are optional extras; the probe reports absent when none imports (e.g. pyodbc without libodbc).
+    _source("sql", "SQL view", {"source.sql.postgres", "source.sql.mysql", "source.sql.mssql"},
+            probe="argus.adapters.sql.dialects:probe"),
     _source("rest", "Internal REST"),
     _m("analytics", "argus.analytics", {"analytics.baseline"},
        ("per-account daily features", "baseline deviation"), ("/analytics",)),

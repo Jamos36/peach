@@ -163,28 +163,33 @@ class RecordMapper:
         )
 
     def timestamp(self, value: object) -> tuple[datetime, int] | str:
-        dt = None
-        for fmt in self.mapping.timestamp_formats:
-            if fmt in ("epoch_millis", "epoch_seconds"):
-                dt = _epoch(value, 1000 if fmt == "epoch_millis" else 1)
-            elif isinstance(value, str):
-                try:
-                    dt = datetime.fromisoformat(value) if fmt == "iso8601" else datetime.strptime(value, fmt)
-                except ValueError:
-                    dt = None
-            if dt is not None:
-                break
-        else:
-            return "invalid_timestamp"
-        if dt.tzinfo is None:
-            if self._zone is None:
-                return "naive_timestamp"  # never assumed UTC
-            early, late = dt.replace(tzinfo=self._zone, fold=0), dt.replace(tzinfo=self._zone, fold=1)
-            if early.utcoffset() != late.utcoffset():
-                back = early.astimezone(UTC).astimezone(self._zone).replace(tzinfo=None)
-                return "ambiguous_local_time" if back == dt else "nonexistent_local_time"
-            dt = early
-        return dt.astimezone(UTC), dt.utcoffset() // timedelta(minutes=1)
+        return parse_timestamp(value, self.mapping.timestamp_formats, self._zone)
+
+
+def parse_timestamp(value: object, formats: Iterable[str], zone: ZoneInfo | None) -> tuple[datetime, int] | str:
+    """(UTC datetime, original offset minutes) or a rejection reason. Naive values need `zone`; never assumed UTC."""
+    dt = None
+    for fmt in formats:
+        if fmt in ("epoch_millis", "epoch_seconds"):
+            dt = _epoch(value, 1000 if fmt == "epoch_millis" else 1)
+        elif isinstance(value, str):
+            try:
+                dt = datetime.fromisoformat(value) if fmt == "iso8601" else datetime.strptime(value, fmt)
+            except ValueError:
+                dt = None
+        if dt is not None:
+            break
+    else:
+        return "invalid_timestamp"
+    if dt.tzinfo is None:
+        if zone is None:
+            return "naive_timestamp"
+        early, late = dt.replace(tzinfo=zone, fold=0), dt.replace(tzinfo=zone, fold=1)
+        if early.utcoffset() != late.utcoffset():
+            back = early.astimezone(UTC).astimezone(zone).replace(tzinfo=None)
+            return "ambiguous_local_time" if back == dt else "nonexistent_local_time"
+        dt = early
+    return dt.astimezone(UTC), dt.utcoffset() // timedelta(minutes=1)
 
 
 def _epoch(value: object, per_second: int) -> datetime | None:

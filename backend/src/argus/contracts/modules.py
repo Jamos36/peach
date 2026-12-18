@@ -19,6 +19,9 @@ class ModuleManifest(Contract):
     contracts: dict[str, tuple[int, ...]] = Field(default_factory=dict)  # contract name -> supported schema versions
     ui_routes: tuple[str, ...] = ()
     analyses: tuple[str, ...] = ()  # analyses unavailable when this module is not available
+    # "module:callable" run when installed and enabled; returns (ok, reason) or (ok, reason, capabilities it
+    # cannot provide). Catches packages that are found but unusable, e.g. a driver missing its system library.
+    probe: str | None = Field(default=None, pattern=r"^[A-Za-z_][\w.]*:[A-Za-z_]\w*$")
 
 
 class ModuleStatus(StrEnum):

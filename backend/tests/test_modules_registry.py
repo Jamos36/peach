@@ -1,7 +1,7 @@
 import pytest
 
 from argus.contracts import ModuleManifest
-from argus.registry import MANIFESTS, ModuleRegistry, ModuleStatus, package_installed
+from argus.registry import MANIFESTS, ModuleRegistry, ModuleStatus, Probe, package_installed, run_probe
 from argus.settings import Settings
 
 
@@ -94,3 +94,47 @@ def test_builtin_registry_reports_status_from_installed_packages():
     for m in MANIFESTS:
         if not package_installed(m):
             assert reg.status(m.id).status is ModuleStatus.absent, m.id
+
+
+def _probed(result, provides=("cap.a",)):
+    m = _m("mod-a", provides=provides).model_copy(update={"probe": "pkg.mod_a:probe"})
+    return ModuleRegistry.resolve([CORE, m], Settings(enabled_modules=frozenset({"mod-a"})),
+                                  is_installed=lambda m: True, probe=lambda m: Probe(*result) if m.probe else Probe(True))
+
+
+def test_importable_but_unusable_package_reports_absent_with_probe_reason():
+    reg = _probed((False, "driver unavailable: OSError"))
+    st = reg.status("mod-a")
+    assert st.status is ModuleStatus.absent and not st.ui_visible and st.reason == "driver unavailable: OSError"
+    assert "cap.a" not in reg.capabilities
+
+
+def test_probe_can_withdraw_single_capabilities_and_cascade():
+    m_b = _m("mod-b", requires={"cap.a2"})
+    m_a = _m("mod-a", provides={"cap.a1", "cap.a2"}).model_copy(update={"probe": "pkg.mod_a:probe"})
+    reg = ModuleRegistry.resolve(
+        [CORE, m_a, m_b], Settings(enabled_modules=frozenset({"mod-a", "mod-b"})), is_installed=lambda m: True,
+        probe=lambda m: Probe(True, "one part degraded", frozenset({"cap.a2"})) if m.probe else Probe(True))
+    a = reg.status("mod-a")
+    assert a.status is ModuleStatus.available and a.provides == ("cap.a1",) and a.reason == "one part degraded"
+    assert reg.status("mod-b").status is ModuleStatus.dependency_missing
+    assert "cap.a1" in reg.capabilities and "cap.a2" not in reg.capabilities
+
+
+def test_run_probe_failures_mean_unusable():
+    assert run_probe(_m("mod-a")) == Probe(True)
+    gone = _m("mod-a").model_copy(update={"probe": "argus_no_such_module:probe"})
+    assert run_probe(gone).ok is False
+
+
+def test_sql_probe_drops_only_broken_dialects(monkeypatch):
+    from argus.adapters.sql import dialects
+
+    monkeypatch.setattr(dialects, "dialect_availability", lambda: {"postgres": None, "mysql": None,
+                                                                    "mssql": "mssql driver pyodbc unavailable"})
+    sql = next(m for m in MANIFESTS if m.id == "sql")
+    p = run_probe(sql)
+    assert p.ok and p.unavailable == {"source.sql.mssql"} and "pyodbc" in p.reason
+    monkeypatch.setattr(dialects, "dialect_availability", lambda: dict.fromkeys(dialects.DIALECTS, "x"))
+    reg = ModuleRegistry.resolve(MANIFESTS, Settings(enabled_modules=frozenset({"sql"})))
+    assert reg.status("sql").status is ModuleStatus.absent and "source.sql" not in reg.capabilities

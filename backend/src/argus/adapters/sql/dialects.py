@@ -144,3 +144,11 @@ DIALECTS: dict[str, Dialect] = {
 def dialect_availability() -> dict[str, str | None]:
     """Per dialect: None when its driver imports, else the reason. An absent driver disables its dialect only."""
     return {n: (r if isinstance(r := d.load_driver(), str) else None) for n, d in DIALECTS.items()}
+
+
+def probe() -> tuple[bool, str | None, frozenset[str]]:
+    """Registry availability probe: usable when any dialect's driver imports; broken dialects drop their
+    `source.sql.<dialect>` capability."""
+    broken = {n: r for n, r in dialect_availability().items() if r}
+    reason = "; ".join(broken[n] for n in sorted(broken)) or None
+    return len(broken) < len(DIALECTS), reason, frozenset(f"source.sql.{n}" for n in broken)

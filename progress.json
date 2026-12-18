@@ -94,5 +94,11 @@
   "status": "review",
   "note": "Polars event frames (schema v1, nulls/offset/mapping version kept; command-line text excluded), UTC day windows with atomic commits, invalid/failed/truncated windows become gaps never zeros, WindowBuffer spill to DuckDB in scratch, pause on memory/scratch limits, per-day features in scratch (expire with job). Gated by 03A/01D. Site: date-boundary reconciliation on a real export.",
   "evidence": "backend/tests/test_pipeline_*.py (17 passed)"
+ },
+ "04C": {
+  "owner": "Rill",
+  "status": "site_pending",
+  "note": "Time-bounded alias/membership directory (job-scoped), resolve with explicit unresolved reasons (shared, ambiguous, conflicting authorities, outside dates), scope narrowing with shortage coverage records, vectorized frame resolution == scalar, exact dedup, cross-source copy linking without removal, lineage-based independent corroboration. Registry probe for per-dialect SQL availability. Site: approved directory export, namespaces, tolerance, lineage map.",
+  "evidence": "backend/tests/test_identity_*.py (24), test_modules_registry.py (+4)"
  }
 }
