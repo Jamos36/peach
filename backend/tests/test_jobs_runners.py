@@ -161,7 +161,9 @@ def test_purge_removes_expired_analytics_rows(env):
         assert counts["analytics_deviations"] > 0
         assert conn.execute("SELECT count(*) FROM analytics_deviations WHERE job_id = ?",
                             (inv["job_id"],)).fetchone()[0] == 0
-        assert counts["analytics_runs"] == 1
+        assert "analytics_runs" not in counts  # status row kept so the job reports "expired"
+        assert conn.execute("SELECT count(*) FROM analytics_runs WHERE job_id = ?",
+                            (inv["job_id"],)).fetchone()[0] == 1
 
 
 def test_change_inputs_come_from_the_providers_when_available():

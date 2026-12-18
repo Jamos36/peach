@@ -154,5 +154,11 @@
   "status": "review",
   "note": "Inert command parsing: shell family, launch vs captured text types, Windows/POSIX tokenization, nested commands, script refs, lineage by GUID or pid/time, obfuscation indicators as reasons, truncation/incomplete marking, redaction; static check forbids exec/subprocess/IO imports. Gated by 06A. Site: real Sysmon/4688/4104/EDR formats and limits.",
   "evidence": "backend/tests/test_commands_*.py"
+ },
+ "05B": {
+  "owner": "Keel",
+  "status": "review",
+  "note": "Selections: pasted, CSV (bounded), reproducible random eligible sample without replacement (seed recorded, shortage reported, unknown tenure excluded+listed), templates, existing case, authenticated external alerts (draft only, idempotent per alert id, untrusted fields dropped); selection scope request and idempotent multi-subject launch; Subjects UI and Selections pages. Analytics/discovery wired into runners and launch modules; site config files analytics.json, discovery.json, rosters/, external_alerts.json. Gated by 05A/04B. Site: roster export, tenure semantics, integration config.",
+  "evidence": "backend/tests/test_cases_selection.py (17), test_selections_api.py (10), test_jobs_runners.py (14); frontend selections.test.tsx (4)"
  }
 }
