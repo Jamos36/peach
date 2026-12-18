@@ -36,7 +36,7 @@ def test_model_provider_saved_with_reference_and_checks(w):
     r = c.put("/api/v1/settings/models/model-1", json=MODEL, headers=h)
     assert r.status_code == 200
     body = r.json()
-    assert body["config"] == MODEL and body["secret"] == "present"
+    assert body["config"] | MODEL == body["config"] and body["secret"] == "present"  # 07A adds optional fields
     assert [chk["code"] for chk in body["checks"]] == ["missing_trust_configuration"]
     r = c.put("/api/v1/settings/models/model-1", json={**MODEL, "base_url": "https://other.internal/v1",
                                                          "secret_ref": "absent-1"}, headers=h)

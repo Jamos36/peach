@@ -106,5 +106,11 @@
   "status": "site_pending",
   "note": "AI governance review: catalog/grants/delegations loaders, approved observation rules, five distinct evidence states (authorized, transferred, present, executed, remotely_invoked) each observed/not_observed/unknown with coverage basis; hash strong vs name weak matching; identities kept distinct; no scores or labels. Site: real catalog/grant exports and observation sources.",
   "evidence": "backend/tests/test_aigov_*.py (24 passed)"
+ },
+ "07A": {
+  "owner": "Delphi",
+  "status": "site_pending",
+  "note": "OpenAI-compatible (Pydantic AI over egress-checked httpx) and configurable REST providers, CA trust required for https, secret refs at call time, task routes with explicit approved fallback only on transport failure, data-class gate before I/O, 3xx blocked, probe + /settings/models/{id}/test, /inference/status. Pydantic AI update-check banner disabled. Site: real internal endpoint, CA, approved routes/classes/budgets. UI follow-up: Models page must preserve fallback_for/rest/probe fields.",
+  "evidence": "backend/tests/test_inference_*.py (35 passed)"
  }
 }

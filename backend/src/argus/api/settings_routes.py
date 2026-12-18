@@ -18,11 +18,21 @@ from typing import Annotated, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, Request
-from pydantic import Field, PositiveInt, field_validator
+from pydantic import PositiveInt
 
 from argus.auth import Conn, CurrentPrincipal, Principal, require
 from argus.contracts import CONTRACT_VERSIONS, Contract, ErrorEnvelope, HealthStatus, UtcDatetime
 from argus.db import EXPIRING_TABLES, SourceConfig, _migrations, audit, get_source, now_utc, ts
+from argus.inference.config import ModelProvider
+from argus.inference.status import (
+    LastProbe,
+    ProbeResult,
+    TaskStatus,
+    last_probes,
+    load_providers,
+    record_probe,
+    task_status,
+)
 from argus.net import EgressDenied, check_endpoint
 from argus.settings import Settings
 
@@ -238,50 +248,29 @@ def secret_references(request: Request, conn: Conn, _: SettingsAdmin) -> SecretR
                          for n in sorted(present | used.keys())))
 
 
-# Model providers (configuration only; 07A implements the clients) ------------------------------------------
-
-Token = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")]
-
-
-class ModelProvider(Contract):
-    id: Token
-    kind: Literal["openai_compatible", "rest"]
-    base_url: str = Field(max_length=2048)
-    secret_ref: str | None = Field(default=None, pattern=_NAME)
-    assignments: dict[Token, Annotated[str, Field(min_length=1, max_length=200)]] = Field(default_factory=dict)
-    allowed_data_classes: tuple[Token, ...] = ()
-
-    @field_validator("base_url")
-    @classmethod
-    def _plain_endpoint(cls, value: str) -> str:
-        try:
-            url = httpx.URL(value)
-        except httpx.InvalidURL:
-            raise ValueError("invalid URL") from None
-        if url.scheme not in {"https", "http"} or not url.host:
-            raise ValueError("endpoint must be an http(s) URL with a host")
-        if url.userinfo or url.query or url.fragment:
-            raise ValueError("credentials, query and fragment are not allowed; use a secret reference")
-        return value
-
+# Model providers (configuration: argus.inference.config; clients and probes: argus.inference, 07A) ----------
 
 class ModelProviderView(Contract):
     config: ModelProvider
     secret: SecretState
     checks: tuple[Check, ...]
+    connection: Connection = Connection(state="saved")
+    probe: ProbeResult | None = None  # details of the last connection test
 
 
-def _model_view(cfg: ModelProvider, settings: Settings) -> ModelProviderView:
+def _model_view(cfg: ModelProvider, settings: Settings, last: LastProbe | None = None) -> ModelProviderView:
+    connection = Connection(state="saved") if last is None or last.state == "saved" else \
+        Connection(state=last.state, code=last.code, message=last.message, checked_at=last.checked_at)
     return ModelProviderView(config=cfg, secret=_secret_state(settings, cfg.secret_ref),
                              checks=tuple(_secret_checks(settings, cfg.secret_ref)
-                                          + _endpoint_checks(cfg.base_url, settings)))
+                                          + _endpoint_checks(cfg.base_url, settings)),
+                             connection=connection, probe=last.result if last else None)
 
 
 @router.get("/settings/models")
 def model_providers(request: Request, conn: Conn, _: SettingsAdmin) -> list[ModelProviderView]:
-    settings = request.app.state.settings
-    return [_model_view(ModelProvider.model_validate_json(r[0]), settings)
-            for r in conn.execute("SELECT config_json FROM model_providers ORDER BY id")]
+    settings, probes = request.app.state.settings, last_probes(conn)
+    return [_model_view(cfg, settings, probes.get(cfg.id)) for cfg in load_providers(conn)]
 
 
 @router.put("/settings/models/{provider_id}")
@@ -295,6 +284,48 @@ def put_model_provider(provider_id: str, body: ModelProvider, request: Request, 
                  "updated_at = excluded.updated_at", (body.id, body.model_dump_json(), ts(now_utc())))
     audit(conn, who.user_id, "model_provider.save", "model_provider", provider_id, "saved")
     return _model_view(body, request.app.state.settings)
+
+
+def _inference_available(request: Request) -> bool:
+    state = request.app.state.registry.states.get("inference")
+    return state is not None and state.status.value == "available"
+
+
+@router.post("/settings/models/{provider_id}/test")
+def test_model_provider(provider_id: str, request: Request, conn: Conn, who: SettingsAdmin) -> ModelProviderView:
+    """Capability probe (model list, optional structured-output request). Records a code and safe message only."""
+    row = conn.execute("SELECT config_json FROM model_providers WHERE id = ?", (provider_id,)).fetchone()
+    if row is None:
+        raise ApiError(404, "not_found", "not found")
+    cfg, settings = ModelProvider.model_validate_json(row[0]), request.app.state.settings
+    if not _inference_available(request):
+        result = ProbeResult(outcome="unavailable", code="module_unavailable",
+                             message="the inference module is not available")
+    else:
+        from argus.inference.probe import probe  # imports Pydantic AI only when a test runs
+
+        try:
+            result = asyncio.run(asyncio.wait_for(
+                probe(cfg, settings, transport=getattr(request.app.state, "inference_transport", None)),
+                HEALTH_TIMEOUT_SECONDS * 3))
+        except TimeoutError:
+            result = ProbeResult(outcome="failed", code="timeout", message="the connection test did not finish")
+    record_probe(conn, provider_id, result)
+    audit(conn, who.user_id, "model_provider.test", "model_provider", provider_id, result.outcome)
+    return _model_view(cfg, settings, last_probes(conn).get(provider_id))
+
+
+class InferenceStatus(Contract):
+    module: str  # inference module status from the registry
+    tasks: tuple[TaskStatus, ...]
+
+
+@router.get("/inference/status")
+def inference_status(request: Request, conn: Conn, _: CurrentPrincipal) -> InferenceStatus:
+    """Route readiness per task: configured route, approved fallback and last probe outcome. No endpoints."""
+    state = request.app.state.registry.states.get("inference")
+    return InferenceStatus(module=state.status.value if state else "absent",
+                           tasks=tuple(task_status(load_providers(conn), last_probes(conn))))
 
 
 # Retention -------------------------------------------------------------------------------------------------
