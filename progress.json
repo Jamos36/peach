@@ -52,5 +52,35 @@
   "status": "site_pending",
   "note": "Dockerfile (supply build context, no public registry pulls, hygiene scan in build, non-root, read-only root), compose (separate config/secrets ro, findings/state rw, bounded tmpfs scratch, no egress NAT, 127.0.0.1 bind). Sandbox Docker cannot mount (no CAP_SYS_ADMIN): image build/run unverified; same steps verified on host incl. restart persistence. Site: build with --network none from supplied artifacts, run, recreate, verify persistence and image contents.",
   "evidence": "backend/tests/test_ops_build.py; docs/ops/deploy.md; host-run equivalence summary in handoff"
+ },
+ "01D": {
+  "owner": "Keel",
+  "status": "review",
+  "note": "Worker with process + job leases, JobContext (scratch quota, cancellation, atomic window checkpoints, persistent budgets), cancel API, startup recovery to paused, whitelisted logs. Gated by 01A site_pending. Forge to add scratch quota vars to compose/deploy docs.",
+  "evidence": "backend/tests/test_worker_*.py (28 passed)"
+ },
+ "03B": {
+  "owner": "Tributary",
+  "status": "site_pending",
+  "note": "Elasticsearch/OpenSearch adapter: PIT/_shard_doc or configured tiebreaker, search_after, explicit cursor expiry, PIT cleanup, composite aggregation, _count totals with lower-bound flag. Verified against a fake cluster only. Site: compare with native totals on real ES and OpenSearch; confirm read-only roles.",
+  "evidence": "backend/tests/test_adapters_elastic.py (25 passed) @ 79d6959; docs/sources/elastic.md"
+ },
+ "03C": {
+  "owner": "Tributary",
+  "status": "site_pending",
+  "note": "Splunk adapter: approved base-search templates, escaped scoped filters, job lifecycle, bounded paging, cancel/delete, truncation detection marks coverage partial on HTTP 200. Verified against fake API. Site: compare with approved native search.",
+  "evidence": "backend/tests/test_adapters_splunk.py (25 passed) @ 79d6959; docs/sources/splunk.md"
+ },
+ "03D": {
+  "owner": "Rill",
+  "status": "site_pending",
+  "note": "Approved parametrized views, fixed bound-parameter templates, keyset paging, read-only sessions + timeouts, per-dialect driver availability, check_view mapping validator, UAM mapping template doc. PostgreSQL 17 and MySQL 8.4 verified locally against throwaway servers (counts, paging, read-only, timeout); SQL Server unverified (libodbc missing). Registry cannot yet express per-dialect availability. Site: reconcile against real UAM views.",
+  "evidence": "backend/tests/test_adapters_sql.py (37), test_adapters_sql_integration.py (10, run with DSNs); docs/sources/sql.md"
+ },
+ "03E": {
+  "owner": "Rill",
+  "status": "site_pending",
+  "note": "Declarative approved REST connectors: token refs, token/offset/Link pagination with max_pages, per-source token bucket, explicit timeouts, bounded retries rejected at validation if unbounded, same-origin redirects only, repeated page token -> truncated + actionable reason. Site: verify each real connector.",
+  "evidence": "backend/tests/test_adapters_rest.py (44); docs/sources/rest.md"
  }
 }
