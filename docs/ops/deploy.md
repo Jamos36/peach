@@ -143,11 +143,15 @@ otherwise the check proves nothing.
 
 ## 5. Update, rollback, backup (manual)
 
-1. Back up: `docker compose stop`, copy `state/` and `findings/` (and `config/`), `docker compose start`.
-2. Load the new image (`docker load -i`), verify its labels, set `ARGUS_VERSION` to the new tag,
-   `docker compose up -d`. The container is recreated; mounts are reused.
-3. Rollback: set `ARGUS_VERSION` back to the previous tag (keep the old image loaded) and restore the
-   matching `state/` backup if the new version migrated the schema. Full rehearsal is task 20B.
+Full procedure, tools and the 20B rehearsal record: `docs/ops/upgrade_rollback.md`. In short:
+
+1. Verify the supply (`deploy/supply/verify_supply.py`), build offline, load the new image under a new tag and keep
+   the previous image loaded.
+2. `docker compose stop`, back up with `deploy/tools/backup.py` (database through the SQLite backup API, findings,
+   config; never secrets), check with `deploy/tools/schema_check.py`, then `ARGUS_VERSION=<new-tag> docker compose
+   up -d`. Migrations are forward-only and run at start.
+3. Rollback: stop, `deploy/tools/restore.py <pre-upgrade backup> --replace-newer-schema`, start the previous tag.
+   An older image does not refuse a newer database on its own; `schema_check.py` must say compatible first.
 
 Never `docker compose down -v` with named volumes added later; bind mounts are not removed by compose.
 

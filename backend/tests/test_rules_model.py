@@ -20,6 +20,7 @@ from argus.rules import (
 )
 from argus.rules.proposal import validate_output
 from argus.rules.replay import forecast
+from argus.rules.rollout import Activation, Gate
 from argus.settings import Settings
 
 D0 = date(2026, 1, 1)
@@ -181,9 +182,18 @@ def approval(rev: Revision, level="limited_rollout", **kw) -> Approval:
 ON = Settings(alerts_production_enabled=True)
 
 
+def gate(rev: Revision, state="active", approval_id=1, ceiling=2, created=0, global_ceiling=10, global_created=0,
+         paused=False) -> Gate:
+    act = Activation(activation_id="act-1", rule_id=rev.rule_id, revision=rev.revision, approval_id=approval_id,
+                     daily_ceiling=ceiling, state=state, activated_by="approver-1", activated_at=NOW,
+                     **({"ended_at": NOW} if state == "deactivated" else {}))
+    return Gate(activation=act, scope=None, global_paused=paused, global_ceiling=global_ceiling,
+                created_today=created, global_created_today=global_created)
+
+
 def test_may_publish_rule_needs_rollout_approval_of_the_exact_revision_production_and_not_test():
     rev = revision()
-    assert may_publish_rule(ON, rev, approval(rev), "production")  # the only passing combination (15C)
+    assert may_publish_rule(ON, rev, approval(rev), "production", gate(rev))  # the only passing combination (15C)
     assert rule_block(ON, rev, approval(rev), "test") == "test_mode"
     assert rule_block(Settings(), rev, approval(rev), "production") == "production_publication_disabled"
     assert rule_block(ON, rev, None, "production") == "rule_not_approved_for_rollout"
@@ -197,3 +207,16 @@ def test_may_publish_rule_needs_rollout_approval_of_the_exact_revision_productio
     tampered = rev.model_copy(update={"definition": rule(cooldown_days=5)})
     assert rule_block(ON, tampered, approval(rev), "production") == "revision_hash_mismatch"
     assert rule_block(ON, None, None, "production") == "rule_unknown"
+
+
+def test_may_publish_rule_needs_an_active_activation_within_ceilings_and_no_pause():
+    rev, ok = revision(), approval(revision())
+    assert rule_block(ON, rev, ok, "production") == "rule_not_activated"  # approved but never activated
+    assert rule_block(ON, rev, ok, "production", gate(rev, state="deactivated")) == "rule_not_activated"
+    assert rule_block(ON, rev, ok, "production", gate(rev, approval_id=9)) == "activation_not_for_this_approval"
+    assert rule_block(ON, rev, ok, "production", gate(rev, paused=True)) == "rule_publication_paused"
+    assert rule_block(ON, rev, ok, "production", gate(rev, state="paused")) == "rule_publisher_paused"
+    assert rule_block(ON, rev, ok, "production", gate(rev, global_ceiling=None)) == "global_ceiling_unset"
+    assert rule_block(ON, rev, ok, "production", gate(rev, created=2)) == "rule_ceiling_reached"
+    assert rule_block(ON, rev, ok, "production", gate(rev, global_created=10)) == "global_ceiling_reached"
+    assert rule_block(Settings(), rev, ok, "production", gate(rev)) == "production_publication_disabled"

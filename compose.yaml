@@ -27,6 +27,7 @@ services:
       ARGUS_EGRESS_ALLOWLIST: ${ARGUS_EGRESS_ALLOWLIST:-[]}             # JSON list; empty denies all egress
       ARGUS_EGRESS_HTTP_ALLOWLIST: ${ARGUS_EGRESS_HTTP_ALLOWLIST:-[]}   # plain-http/plaintext exceptions
       ARGUS_ALERTS_PRODUCTION_ENABLED: "false"   # D-014: owner decision; change only with written authorization
+      # ARGUS_ALERTS_RULE_DAILY_CEILING: "<site budget>"   # global daily rule-alert ceiling; unset = no rule alerts (D-020)
       # Internal CA (PEM) for sources and model endpoints; put it in config/ and uncomment. Unset: model https
       # endpoints refuse (trust_not_configured), sources use public roots only.
       # ARGUS_CA_BUNDLE: /var/argus/config/ca-bundle.pem

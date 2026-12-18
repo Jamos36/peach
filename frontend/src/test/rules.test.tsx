@@ -245,3 +245,48 @@ describe("workflow editor", () => {
     expect(bodyOf(fn, "POST /rules/workflows")).toBeUndefined();
   });
 });
+
+describe("limited rollout panel (15C)", () => {
+  const overview = {
+    production_enabled: false, global_ceiling: null, created_today: 0,
+    global_control: { paused: false, reason: null, changed_by: null, changed_at: null },
+    rules: [{
+      rule_id: "rul-1", name: "rule-1", scope: { case_ids: ["case-1"], subject_refs: [], max_alerts_per_day: 3 },
+      created_today: 0, suppressed_today: { production_disabled: 2, cooled: 1 }, suppressed_total: 3,
+      activation: { activation_id: "act-1", rule_id: "rul-1", revision: 2, approval_id: 1, daily_ceiling: 3,
+                    state: "paused", pause_reason: "rule_ceiling_exceeded", paused_at: "2026-01-01T00:00:00Z",
+                    paused_by: null, pauses: 1, activated_by: "user-2", activated_at: "2026-01-01T00:00:00Z",
+                    rolled_back_from: null, ended_at: null, ended_by: null, end_reason: null },
+    }],
+    warnings: [{ warning_id: 7, code: "rule_ceiling_exceeded", rule_id: "rul-1", revision: 2, activation_id: "act-1",
+                 detail: { created: 3, daily_ceiling: 3 }, created_at: "2026-01-01T00:00:00Z", acknowledged_at: null,
+                 acknowledged_by: null }],
+  };
+
+  it("shows production state, suppressed counts and warnings, and sends pause controls", async () => {
+    const fn = stub({ "/rollout": { body: overview }, "POST /rollout/rules/rul-1/resume": { body: overview.rules[0]!.activation },
+                      "POST /rollout/pause": { body: overview.global_control },
+                      "POST /rollout/warnings/7/acknowledge": { status: 204, body: null } });
+    renderAt("/rules");
+    const panel = (await screen.findByRole("heading", { name: "Limited rollout" })).closest("section")!;
+    expect(within(panel).getByText(/not set \(no rule alert is created\)/)).toBeTruthy();
+    expect(within(panel).getByText("off")).toBeTruthy();
+    expect(within(panel).getByText("production off 2, cooldown 1")).toBeTruthy();
+    expect(within(panel).getByText("Paused automatically")).toBeTruthy();
+    expect(within(panel).getByText("rule_ceiling_exceeded")).toBeTruthy();
+    await userEvent.click(within(panel).getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(fn.mock.calls.some(([u, i]) => String(u).endsWith("/rollout/rules/rul-1/resume") && i?.method === "POST")).toBe(true));
+    await userEvent.type(within(panel).getByLabelText(/Reason to pause all/), "reason-1");
+    await userEvent.click(within(panel).getByRole("button", { name: "Pause all" }));
+    await waitFor(() => expect(bodyOf(fn, "POST /rollout/pause")).toEqual({ reason: "reason-1" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Acknowledge" }));
+    await waitFor(() => expect(fn.mock.calls.some(([u]) => String(u).endsWith("/rollout/warnings/7/acknowledge"))).toBe(true));
+  });
+
+  it("stays quiet when rollout status is not available to the user", async () => {
+    stub({ "/rollout": { status: 403, body: { code: "forbidden", message: "permission required" } } });
+    renderAt("/rules");
+    expect(await screen.findByText(/Rollout status is not available here/)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});

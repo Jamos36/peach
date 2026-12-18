@@ -2,7 +2,7 @@
 
 import pytest
 
-from argus.inference.redact import MARK, Redactor, redact_secrets
+from argus.inference.redact import MARK, OTHER, Redactor, category, redact_secrets
 
 # Credential and address shapes are assembled at run time so the repository hygiene scan sees no literal.
 AWS = "AKIA" + "ABCDEFGHIJKLMNOP"
@@ -55,3 +55,21 @@ def test_control_characters_dropped_and_length_capped():
     assert r.text("a\x00b\u202ec\x1bd") == "abcd"
     assert r.text("x" * 50) == "x" * 10 + " [truncated]"
     assert r.text(None) is None
+
+
+@pytest.mark.parametrize("value", ["act-1", "logon", "file.read", "status:ok", "act 1 b", "cmd.exe", "4624"])
+def test_category_keeps_vocabulary_tokens(value):
+    assert category(value) == value
+
+
+@pytest.mark.parametrize("value", [
+    "pass" + "word=pw-x9q7z", "act-1 tok Zq7vLm2RkpT9qW", f"act {AWS}", f"conn {IP}", "user=acct-9",
+    "op-1@host-9", "CORP\\otheruser", "/home/homeuser7/x", "act-1 a b c d e", "a" * 41, "act-1; act-2",
+    "sha" + "ab12" * 8,
+])
+def test_category_folds_record_text_into_other(value):
+    assert category(value) == OTHER
+
+
+def test_category_of_nothing_is_nothing():
+    assert category(None) is None and category("  ") is None

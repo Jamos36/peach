@@ -17,6 +17,7 @@ from .sources import SourceConfig, get_source, list_sources, save_source
 
 __all__ = [
     "Database",
+    "SchemaTooNew",
     "SourceConfig",
     "audit",
     "get_source",
@@ -85,7 +86,14 @@ class Database:
             conn.execute("CREATE TABLE IF NOT EXISTS schema_version "
                          "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
             conn.commit()
-            for version, sql in _migrations():
+            migrations = _migrations()
+            shipped = max((v for v, _ in migrations), default=0)
+            applied = conn.execute("SELECT max(version) FROM schema_version").fetchone()[0] or 0
+            if applied > shipped:
+                # Forward-only migrations: an older image must never run on a newer datastore (restore the
+                # pre-upgrade backup instead; docs/ops/upgrade_rollback.md).
+                raise SchemaTooNew(applied, shipped)
+            for version, sql in migrations:
                 if conn.execute("SELECT 1 FROM schema_version WHERE version = ?", (version,)).fetchone():
                     continue
                 try:
@@ -97,6 +105,13 @@ class Database:
                     if not conn.execute("SELECT 1 FROM schema_version WHERE version = ?", (version,)).fetchone():
                         raise
             return conn.execute("SELECT max(version) FROM schema_version").fetchone()[0]
+
+
+class SchemaTooNew(RuntimeError):
+    def __init__(self, applied: int, shipped: int) -> None:
+        super().__init__(f"database schema {applied} is newer than this build's {shipped}; restore a compatible "
+                         "backup or start the matching image")
+        self.applied, self.shipped = applied, shipped
 
 
 def audit(conn: sqlite3.Connection, actor: str, action: str, object_type: str | None, object_id: str | None,

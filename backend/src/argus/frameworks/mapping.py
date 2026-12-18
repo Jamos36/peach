@@ -1,7 +1,11 @@
 """Candidate ATT&CK / ATLAS mappings for a finding's evidence (13B). Suggestions only; the analyst decides.
 
 Evidence is reduced to structural facts with stable ids `kind=value` (for example `command.ref=url`,
-`aigov.state=executed`, `event.action=act-1`). Two suggestion paths share one validator:
+`aigov.state=executed`, `event.action=logon`). Values taken from records (event action and outcome, executable
+base name, analytics signal keys) are categorical only: `argus.inference.redact.category` keeps a short
+vocabulary-like token and folds anything else (credentials, identifiers, paths, free text, opaque tokens) into
+`other`, a context-only fact that can never be a basis (D-019), so neither the model nor an accepted mapping's matched facts carry record text (20C-D1). Command shapes
+are value-free. Two suggestion paths share one validator:
 
   rules   approved local policy mappings (13A LocalMapping with a predicate over fact ids)
   model   optional `detection.mapping` call (metadata, event_fields) that sees fact ids only, never record text
@@ -13,7 +17,8 @@ fact is a fact of this evidence, and at least one matched fact is substantive. F
   descriptive   source, statistical signal, command family / executable / shape: context, never a basis
   presence      aigov transferred / present / authorized: a model download or copy is not a threat label
   obfuscation   encoding and obfuscation flags: a reason for review, never a basis on their own (11B policy)
-  context       analyst explanations (approved local development ...): usable as contrary facts only
+  context       analyst explanations (approved local development ...) and any fact whose value is `other`:
+                usable as contrary facts only
   substantive   observed behaviour: event action, executed / remotely invoked model, script / URL / module
                 references, pipes and redirections, nested interpreters
 
@@ -38,6 +43,7 @@ from argus.commands.lineage import base_name
 from argus.commands.review import shape
 from argus.contracts import Contract, FrameworkMapping, Interval, ModelProvenance, NormalizedEvent
 from argus.discovery.candidates import Candidate
+from argus.inference.redact import OTHER, category
 from argus.inference.scheduler import INTERACTIVE, CallContext
 from argus.inference.service import Inference, Limits
 
@@ -71,7 +77,11 @@ class Fact(Contract):
 
 
 def fact(kind: str, value: str, category: Category, origin: str) -> Fact:
+    """A fact; a value folded into `other` (record text that is not a vocabulary token) says nothing observable and
+    is context only, never the basis of a mapping (D-019)."""
     v = _CONTROL.sub(" ", str(value)).strip()[:_VALUE_CHARS]
+    if v == OTHER:
+        category = "context"
     return Fact(fact_id=f"{kind}={v}", kind=kind, value=v, category=category, origin=origin)
 
 
@@ -96,7 +106,8 @@ def candidate_facts(c: Candidate) -> list[Fact]:
     out = []
     for s in c.signals:
         out.append(fact("source", s.source_id, "descriptive", "candidate"))
-        out.append(fact("signal", f"{s.feature.value}:{s.key}" if s.key else s.feature.value, "descriptive",
+        key = category(s.key) if s.feature.value == "action_rate" else s.key
+        out.append(fact("signal", f"{s.feature.value}:{key}" if key else s.feature.value, "descriptive",
                         "candidate"))
     return out
 
@@ -121,7 +132,7 @@ def explanation_facts(kinds: Iterable[str]) -> list[Fact]:
 def command_facts(p: ParsedCommand) -> list[Fact]:
     out = [fact("command.family", p.family.value, "descriptive", "record"), fact("command.shape", shape(p),
                                                                                   "descriptive", "record")]
-    if exe := base_name(p.executable):
+    if exe := category(base_name(p.executable)):
         out.append(fact("command.executable", exe, "descriptive", "record"))
     out += [fact("command.flag", i.code.value, "obfuscation", "record") for i in p.indicators]
     out += [fact("command.ref", r.kind.value, "obfuscation" if r.kind is RefKind.encoded_command else "substantive",
@@ -135,10 +146,10 @@ def command_facts(p: ParsedCommand) -> list[Fact]:
 
 def event_facts(e: NormalizedEvent, parsed: ParsedCommand | None) -> list[Fact]:
     out = [fact("source", e.source_id, "descriptive", "record")]
-    if e.action:
-        out.append(fact("event.action", e.action, "substantive", "record"))
-    if e.outcome:
-        out.append(fact("event.outcome", e.outcome, "descriptive", "record"))
+    if action := category(e.action):
+        out.append(fact("event.action", action, "substantive", "record"))
+    if outcome := category(e.outcome):
+        out.append(fact("event.outcome", outcome, "descriptive", "record"))
     if parsed is not None:
         out += command_facts(parsed)
     return out

@@ -197,8 +197,9 @@ def npm_entries(lock_path: Path, cfg: dict) -> list[dict]:
         if not key:
             continue
         name = p.get("name") or key.rsplit("node_modules/", 1)[-1]
-        os_, cpu = p.get("os", []), p.get("cpu", [])
-        on_target = (not os_ or "linux" in os_) and (not cpu or "x64" in cpu)
+        os_, cpu, libc = p.get("os", []), p.get("cpu", []), p.get("libc", [])
+        # The frontend build stage is node:24-slim (Debian, glibc): musl-only packages are never installed.
+        on_target = (not os_ or "linux" in os_) and (not cpu or "x64" in cpu) and (not libc or "glibc" in libc)
         tarball = f"{name.lstrip('@').replace('/', '-')}-{p.get('version', '')}.tgz"
         license_ = p.get("license") or UNKNOWN_LICENSE
         entry = {
@@ -211,7 +212,8 @@ def npm_entries(lock_path: Path, cfg: dict) -> list[dict]:
             "pulled_in_by": [],
             "license": license_,
             "hash": p.get("integrity", ""),
-            "target": f"os={','.join(os_) or 'any'} cpu={','.join(cpu) or 'any'}",
+            "target": f"os={','.join(os_) or 'any'} cpu={','.join(cpu) or 'any'}"
+                      + (f" libc={','.join(libc)}" if libc else ""),
             "size": None,  # not recorded in package-lock; operator records tarball size at supply
             "placement": cfg["placement"]["npm"] + tarball if on_target else "not supplied",
         }
@@ -343,7 +345,7 @@ def render_md(inv: dict) -> str:
     off = [e for e in inv["entries"] if e["scope"] == OFF_TARGET]
     if off:
         lines += ["", "## Locked but not needed on the linux target", ""]
-        lines += [f"- {e['ecosystem']} {e['name']} {e['version']} (platform marker excludes linux)" for e in off]
+        lines += [f"- {e['ecosystem']} {e['name']} {e['version']} (platform marker excludes the linux x86_64 glibc target)" for e in off]
     no_alt = [e["name"] for e in inv["entries"] if e.get(alt_key) is False and e["scope"] != OFF_TARGET]
     if no_alt:
         lines += ["", f"## No {t['also_check']} wheel (relevant only if the target host is ARM)", ""]

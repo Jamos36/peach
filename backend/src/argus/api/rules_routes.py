@@ -29,7 +29,8 @@ Editors (15D):
 Saving a rule (create or edit) refuses missing sources and unavailable modules (422 invalid_definition with issues).
 A model proposal is always stored as a draft, with its issues reported, so it opens as a testable draft.
 
-Nothing here creates, raises or publishes an alert. Approval for limited rollout and activation are 15C.
+Nothing here creates, raises or publishes an alert. Approval for limited rollout and activation: rollout_routes
+(15C). A replay of an active revision whose forecast exceeds its daily ceiling pauses that rule's publisher.
 """
 
 import asyncio
@@ -48,7 +49,7 @@ from argus.inference.errors import InferenceError, ModelRouteUnavailable
 from argus.inference.scheduler import CallContext, shared
 from argus.inference.service import Inference
 from argus.jobs.runners import _load_site_config
-from argus.rules import RuleDefinition, RuleError, content_hash, store
+from argus.rules import RuleDefinition, RuleError, content_hash, rollout, store
 from argus.rules import workflow as wf
 from argus.rules.metrics import RevisionMetrics, metrics, review_minutes
 from argus.rules.model import FIELDS, OPS
@@ -407,7 +408,7 @@ def propose_revision(rule_id: str, revision: int, conn: Conn, who: Writer) -> st
 
 
 class ApprovalRequest(Contract):
-    level: Literal["shadow"]  # limited rollout is approved under 15C
+    level: Literal["shadow"]  # limited rollout: POST .../rollout-approval (15C)
     revision_hash: str = Field(min_length=1, max_length=80)
 
 
@@ -440,7 +441,9 @@ def replay_revision(rule_id: str, revision: int, body: ReplayRequest, request: R
         load_in_scope(conn, who, "job", job_id, "rule.replay")
     result = replay(conn, rev, body.job_ids, getattr(request.app.state, "discovery_config", None),
                     min_forecast_days=body.min_forecast_days)
-    return ReplayView(replay_id=save_replay(conn, who.user_id, result, body.job_ids), result=result)
+    replay_id = save_replay(conn, who.user_id, result, body.job_ids)
+    rollout.check_replay(conn, result)  # 15C: an over-budget forecast of the active revision pauses its publisher
+    return ReplayView(replay_id=replay_id, result=result)
 
 
 def _replay(conn: sqlite3.Connection, who: Principal, rule_id: str, revision: int, replay_id: str) -> ReplayResult:

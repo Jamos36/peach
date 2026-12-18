@@ -10,7 +10,9 @@ Per covered day (unit in brackets):
     events                  events / 1 day
     unique_resources        distinct resources / 1 day; only for one detailed window (distinct counts do not
                             add across split windows; aggregate counts carry none)
-    action_rate[action]     events with that action / events; detailed scans only; 0 events -> unavailable
+    action_rate[action]     events with that action / events; detailed scans only; 0 events -> unavailable.
+                            The key is the categorical action (`argus.inference.redact.category`): record text
+                            that is not a vocabulary token counts under `other` (D-019)
     distinct_applications   distinct normalized process names / 1 day; detailed scans only
     new_applications        names absent from every covered detailed day in [day - lookback, day) / 1 day;
                             no such prior day -> cold_start; prior gap days are noted
@@ -23,6 +25,7 @@ from datetime import date, datetime, timedelta
 import polars as pl
 
 from argus.contracts import CoverageState, Interval
+from argus.inference.redact import category
 from argus.pipeline import Features
 
 from .records import UNCLASSIFIED, AnalyticsConfig, Feature
@@ -111,7 +114,10 @@ def daily_values(features: Features, config: AnalyticsConfig, days: pl.DataFrame
                 reason=pl.when(c("unique_resources").is_null()).then(
                     pl.when(c("detailed")).then(pl.lit("split_day")).otherwise(pl.lit("not_measured")))),
     ]
-    actions = (features.action_days.filter(c("action").is_not_null())
+    actions = features.action_days.filter(c("action").is_not_null())
+    keys = {v: category(v) for v in actions.get_column("action").unique().to_list()}
+    actions = (actions.with_columns(c("action").replace_strict(keys, return_dtype=pl.String()))
+               .filter(c("action").is_not_null())
                .with_columns(day=c("window_start").dt.date())
                .group_by(*_DAY_KEY, c("action").alias("key")).agg(n=c("events").cast(pl.Int64).sum()))
     a = _keyed(actions, detailed)

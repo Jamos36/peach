@@ -1,19 +1,31 @@
 // 17B: the case report panel. Preview is inert (text in a pre, HTML only in a sandboxed frame with no permissions),
 // sign-off sends the previewed content hash, a changed case asks for a new preview, and signed versions export to a
-// server download link. Structural, API-shaped fixtures and adversarial markers only.
+// server download link. 17C: only available formats are offered; briefings and binary formats download from the
+// server. Structural, API-shaped fixtures and adversarial markers only.
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { ReportDraft, ReportVersion } from "../api/reports";
+import type { ReportDraft, ReportFormat, ReportFormatInfo, ReportVersion } from "../api/reports";
 import { core, modulesResponse, renderAt, stubApi } from "./fixtures";
 
 const ME = { user_id: "user-1", username: "user-a", roles: ["analyst"] };
 const SHA = "c".repeat(64);
 const EVIL = "<script>alert(1)</script> [x](javascript:alert(2))";
 
-function draft(format: "md" | "html" | "csv", rendered: string, profile = "full"): ReportDraft {
+const FORMAT_LABELS: [ReportFormat, string][] = [
+  ["md", "Markdown"], ["html", "HTML"], ["csv", "CSV"], ["json", "JSON"], ["pdf", "PDF"], ["docx", "Word (DOCX)"],
+  ["xlsx", "Excel (XLSX)"],
+];
+function formats(unavailable: ReportFormat[] = []): ReportFormatInfo[] {
+  return FORMAT_LABELS.map(([format, label]) => ({
+    format, label, extension: format, content_type: "", previewable: ["md", "html", "csv", "json"].includes(format),
+    available: !unavailable.includes(format), reason: unavailable.includes(format) ? "renderer_unavailable" : null,
+  }));
+}
+
+function draft(format: ReportFormat, rendered: string | null, profile = "full", briefing = false): ReportDraft {
   return {
-    content_sha256: SHA, profiles: { full: [] }, format, rendered,
+    content_sha256: SHA, profiles: { full: [] }, format, rendered, briefing,
     model: {
       kind: "report/1", scope: { kind: "case", case_id: "case-1", job_id: null, finding_id: null },
       generated_at: "2026-01-05T00:00:00Z", redaction: { profile, exclude: [] },
@@ -45,6 +57,7 @@ function stub(extra: Record<string, unknown> = {}) {
     "/cases/case-1/preserved": { body: [] },
     "/cases/case-1/preservation-requests": { body: [] },
     "/cases/case-1/reports": { body: [] },
+    "/report-formats": { body: formats() },
     ...extra,
   } as Parameters<typeof stubApi>[0]);
 }
@@ -108,14 +121,46 @@ describe("case report", () => {
     expect(await p.findByText(/Preview again before signing off/)).toBeTruthy();
     await userEvent.click(p.getByRole("button", { name: "Sign off" }));
     expect(await p.findByText("Signed off as version 1.")).toBeTruthy();
-    expect(sent[1]).toEqual({ job_id: null, finding_id: null, statement: "statement-1", content_sha256: SHA });
+    expect(sent[1]).toEqual({ job_id: null, finding_id: null, statement: "statement-1", content_sha256: SHA,
+                              reconciliation_acknowledged: false });
+  });
+
+  it("shows the reconciliation and requires acknowledging omitted periods before sign-off (09C)", async () => {
+    const sent: unknown[] = [];
+    const d = draft("md", "text");
+    d.model.runs = [{ job_id: "job-1", run_id: "run-1", reconciliation: {
+      state: "available", reason: null, subject_days: 12, omitted_subject_days: 4, complete_gap_subject_days: 2,
+      omitted_periods: [{ source_id: "src-1", start: "2026-01-02T00:00:00Z", end: "2026-01-04T00:00:00Z", cause: "budget", subjects: 2 }],
+      unresolved_state: "available", unresolved_identities: 1, unresolved_by_reason: [{ reason: "shared_account", count: 1 }],
+      needs_acknowledgement: true } }];
+    stub({
+      "/cases/case-1/report?profile=full&format=md": { body: d },
+      "POST /cases/case-1/reports": (init?: RequestInit) => {
+        sent.push(JSON.parse(String(init?.body)));
+        return { status: 201, body: VERSION };
+      },
+    });
+    const p = await panel();
+    await userEvent.click(p.getByRole("button", { name: "Preview" }));
+    const rec = within(await p.findByRole("region", { name: "Reconciliation before sign-off" }));
+    expect(rec.getByText(/4 of 12 subject-days omitted, 2 by every source/)).toBeTruthy();
+    expect(rec.getByText(/shared_account 1/)).toBeTruthy();
+    expect(rec.getByText(/src-1: .* budget, 2 subjects/)).toBeTruthy();
+    await userEvent.type(p.getByLabelText("Reviewer statement"), "statement-1");
+    const button = p.getByRole("button", { name: "Sign off" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    await userEvent.click(p.getByLabelText(/I reviewed the omitted periods/));
+    await userEvent.click(button);
+    expect(await p.findByText("Signed off as version 1.")).toBeTruthy();
+    expect(sent).toEqual([{ job_id: null, finding_id: null, statement: "statement-1", content_sha256: SHA,
+                            reconciliation_acknowledged: true }]);
   });
 
   it("exports a signed version to a server download link", async () => {
     stub({
       "/cases/case-1/reports": { body: [VERSION] },
       "POST /reports/rpt-1/exports": { status: 201, body: {
-        export_id: "exp-1", version_id: "rpt-1", case_id: "case-1", format: "csv", redaction: { profile: "external", exclude: [] },
+        export_id: "exp-1", version_id: "rpt-1", case_id: "case-1", format: "csv", briefing: false, redaction: { profile: "external", exclude: [] },
         sha256: "f".repeat(64), created_at: "2026-01-07T00:00:00Z", expires_at: null, download: "/api/v1/exports/exp-1" } },
     });
     const p = await panel();
@@ -126,5 +171,55 @@ describe("case report", () => {
     const link = await row.findByRole("link", { name: /Download CSV \(external\)/ });
     expect(link.getAttribute("href")).toBe("/api/v1/exports/exp-1");
     expect(link.hasAttribute("download")).toBe(true);
+  });
+
+  it("offers only the formats the server can render", async () => {
+    stub({ "/report-formats": { body: formats(["pdf"]) }, "/cases/case-1/reports": { body: [VERSION] } });
+    const p = await panel();
+    const row = within(await p.findByRole("form", { name: "Export version 1" }));
+    await within(row.getByLabelText("Format")).findByRole("option", { name: "JSON" });
+    const options = (el: HTMLElement) => within(el).getAllByRole("option").map((o) => o.textContent);
+    const expected = ["Markdown", "HTML", "CSV", "JSON", "Word (DOCX)", "Excel (XLSX)"];
+    expect(options(row.getByLabelText("Format"))).toEqual(expected);
+    expect(options(p.getByRole("form", { name: "Report options" }).querySelector("select[id$='-format']") as HTMLElement))
+      .toEqual(expected);
+  });
+
+  it("previews a briefing and offers a binary format as a server download", async () => {
+    stub({ "/cases/case-1/report?profile=full&format=xlsx&briefing=true": { body: draft("xlsx", null, "full", true) } });
+    const p = await panel();
+    const form = within(p.getByRole("form", { name: "Report options" }));
+    await within(form.getByLabelText("Format")).findByRole("option", { name: "Excel (XLSX)" });
+    await userEvent.selectOptions(form.getByLabelText("Format"), "xlsx");
+    await userEvent.click(form.getByLabelText("Briefing"));
+    expect(p.getByText(/briefing keeps the summary, key findings and coverage limits/)).toBeTruthy();
+    await userEvent.click(form.getByRole("button", { name: "Preview" }));
+    const link = await p.findByRole("link", { name: "Download draft briefing" });
+    expect(link.getAttribute("href")).toBe("/api/v1/cases/case-1/report/render?profile=full&format=xlsx&briefing=true");
+    expect(p.queryByLabelText("Report preview")).toBeNull();
+    expect(p.getByText(/1 findings, 2 claims/)).toBeTruthy();
+  });
+
+  it("exports a briefing of a signed version", async () => {
+    const sent: unknown[] = [];
+    stub({
+      "/cases/case-1/reports": { body: [VERSION] },
+      "POST /reports/rpt-1/exports": (init?: RequestInit) => {
+        sent.push(JSON.parse(String(init?.body)));
+        return { status: 201, body: {
+          export_id: "exp-2", version_id: "rpt-1", case_id: "case-1", format: "pdf", briefing: true,
+          redaction: { profile: "full", exclude: [] }, sha256: "f".repeat(64), created_at: "2026-01-07T00:00:00Z",
+          expires_at: null, download: "/api/v1/exports/exp-2" } };
+      },
+    });
+    const p = await panel();
+    const row = within(await p.findByRole("form", { name: "Export version 1" }));
+    await within(row.getByLabelText("Format")).findByRole("option", { name: "PDF" });
+    await userEvent.selectOptions(row.getByLabelText("Format"), "pdf");
+    await userEvent.click(row.getByLabelText("Briefing"));
+    await userEvent.click(row.getByRole("button", { name: "Export" }));
+    const link = await row.findByRole("link", { name: "Download PDF briefing (full)" });
+    expect(link.getAttribute("href")).toBe("/api/v1/exports/exp-2");
+    expect(sent).toEqual([{ format: "pdf", profile: "full", briefing: true }]);
   });
 });

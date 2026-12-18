@@ -2,6 +2,8 @@
 
 What ARGUS measures for each investigation run, how, what the numbers mean, and how a site runs the five-year check and fills the 22A capacity report. Real measurements need authorized sources and approved runs. They stay in the internal pilot record (`VALIDATION.md`), never in this repository. This file describes the procedure only.
 
+Tuning knobs, trade-offs and the dependency review (19B) are in `tuning.md`.
+
 Code: `backend/src/argus/perf/` (`recorder.py` for recording, `report.py` for the report and comparison, `routes.py` for the API). Storage: migration `0028_perf.sql`.
 
 ## What is recorded

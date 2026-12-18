@@ -239,9 +239,11 @@ def _take_events(b: SourceBinding, page: Page, window: Window, buf: WindowBuffer
                  reason: pl.Expr, procs: _Processes) -> None:
     for i in range(0, len(page.events), batch_rows):
         df = to_frame(page.events[i:i + batch_rows]).with_columns(reason.alias("_invalid"))
-        bad = df.filter(pl.col("_invalid").is_not_null())
-        for subject, why in bad.select("subject_ref", "_invalid").iter_rows():
-            tally.invalid[why] += 1
+        # one entry per (subject, reason) in order of first occurrence: the same marks as row by row (19B)
+        bad = (df.filter(pl.col("_invalid").is_not_null())
+               .group_by("subject_ref", "_invalid", maintain_order=True).len())
+        for subject, why, n in bad.iter_rows():
+            tally.invalid[why] += n
             tally.mark(subject if subject in b.subject_refs else None, _S.unknown, f"invalid_{why}")
         good = df.filter(pl.col("_invalid").is_null()).drop("_invalid")
         if good.height:
@@ -297,11 +299,13 @@ def row_budget(ctx: JobContext) -> Budgets:
 def scan_window(ctx: JobContext, binding: SourceBinding, w: Window, spill_name: str, batch_rows: int,
                 memory_bytes: int, budget: Budgets, hooks: PageHooks = PageHooks(), *,
                 snapshot: str | None = None, plan_reason: str | None = None,
-                quota_bytes: int | None = None) -> WindowScan:
-    """Stream one window of one source through the buffer and summarize it. Does not commit."""
+                quota_bytes: int | None = None, page_rows: int | None = None) -> WindowScan:
+    """Stream one window of one source through the buffer and summarize it. Does not commit. Pages of
+    `page_rows` (default batch_rows) are converted in frames of at most batch_rows."""
     request = SourceRequest(run_id=ctx.run_id, source_id=w.source_id, subject_refs=binding.subject_refs,
                             tenant=binding.tenant, fields=binding.fields,
-                            interval=Interval(start=w.start, end=w.end), budget=budget, page_size=batch_rows)
+                            interval=Interval(start=w.start, end=w.end), budget=budget,
+                            page_size=page_rows or batch_rows)
     buf = WindowBuffer(ctx.scratch_dir / "pipeline" / "spill" / spill_name, memory_bytes, ctx.check_scratch,
                        quota_bytes)
     tally = _Tally(binding.subject_refs)
@@ -398,7 +402,7 @@ def commit_before_retention(ctx: JobContext, w: Window, subjects: tuple[str, ...
 
 def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, windows: list[Window],
                    batch_rows: int, memory_bytes: int, quota_bytes: int | None = None,
-                   floor: datetime | None = None) -> tuple[int, int]:
+                   floor: datetime | None = None, page_rows: int | None = None) -> tuple[int, int]:
     """Process uncommitted windows of one source. Returns (failed windows, incomplete subject-days). Windows
     ending at or before `floor` (the source's retention floor) are committed as absent without a source call."""
     failed = incomplete = 0
@@ -412,7 +416,8 @@ def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, wind
         budget = row_budget(ctx)
         ctx.spend("source_requests", 1)
         with perf.measure("window.detailed", source_id) as m:  # 19A: scan, features and commit of one window
-            scan = scan_window(ctx, binding, w, f"w{n}", batch_rows, memory_bytes, budget, quota_bytes=quota_bytes)
+            scan = scan_window(ctx, binding, w, f"w{n}", batch_rows, memory_bytes, budget, quota_bytes=quota_bytes,
+                               page_rows=page_rows)
             m.rows = scan.meta["events"]
             write_window(ctx, w, scan.subject_days, scan.action_days, scan.process_days)
             ctx.record_source_contact(source_id, scan.error_code if scan.failed else None)
@@ -420,6 +425,7 @@ def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, wind
                 ctx.commit_window(w, scan.meta, subjects=subject_coverage(scan.subject_days))
         if scan.failed:
             failed += 1
+            ctx.record_window_gap(w, "failed", scan.error_code)
             continue
         incomplete += scan.gaps
     return failed, incomplete
@@ -440,7 +446,7 @@ def run(ctx: JobContext, settings: Settings, binder: Binder = unbound) -> Outcom
             total += 1
             ctx.set_windows_total(total)
         f, g = process_source(ctx, binding, src, windows, batch_rows, memory_bytes,
-                              settings.scratch_quota_bytes, floor)
+                              settings.scratch_quota_bytes, floor, settings.pipeline_page_rows)
         failed, incomplete = failed + f, incomplete + g
     if failed or incomplete:
         return Outcome.partial(f"{failed} windows failed and not committed; {incomplete} subject-days incomplete")
@@ -465,4 +471,7 @@ def bind_file_export(settings: Settings, ctx: JobContext, source_id: str, origin
     supplies the designated file, approved mapping and resolved subjects). Other kinds: `unbound`."""
     staged = stage_file(original, settings=settings, run_id=ctx.run_id, source_id=source_id, bounds=bounds,
                         quota_check=ctx.check_scratch)
-    return SourceBinding(FileExportAdapter(staged, fmt, mapping, bounds), subject_refs, fields)
+    adapter = FileExportAdapter(staged, fmt, mapping, bounds,
+                                read_ahead_pages=settings.file_export_read_ahead_pages or 1,
+                                aggregate_index_rows=settings.file_export_aggregate_index_rows)
+    return SourceBinding(adapter, subject_refs, fields)

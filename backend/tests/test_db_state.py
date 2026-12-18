@@ -134,3 +134,19 @@ def test_link_template_may_address_records_by_query_but_not_carry_secrets():
         SourceConfig.model_validate(_cfg(options={"link_template": ok.replace("#", "&access_token=abc#")}))
     with pytest.raises(ValidationError):
         SourceConfig.model_validate(_cfg(options={"link_template": "https://c.example.invalid/x?api_key=abc&q=1"}))
+
+
+def test_older_build_refuses_a_newer_schema(tmp_path):
+    import sqlite3
+
+    import pytest
+
+    from argus.db import Database, SchemaTooNew
+
+    db = Database(tmp_path / "state.sqlite3")
+    current = db.migrate()
+    with sqlite3.connect(db.path) as conn:  # simulate a datastore migrated by a newer image
+        conn.execute("INSERT INTO schema_version VALUES (?, '2099-01-01T00:00:00Z')", (current + 1,))
+    with pytest.raises(SchemaTooNew) as err:
+        db.migrate()
+    assert err.value.applied == current + 1 and err.value.shipped == current

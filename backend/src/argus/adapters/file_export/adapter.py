@@ -9,6 +9,8 @@ import hashlib
 import heapq
 import os
 import re
+from array import array
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
@@ -95,10 +97,38 @@ class _Tally:
     truncated: bool = False
 
 
+class _Index:
+    """Aggregate index (19B) of one subject and field set over the immutable staged copy, built by one full scan: per
+    subject, the sorted UTC microsecond timestamps of its mapped rows (any interval), plus the file-wide rejected
+    counts and read-bound truncation. Rows are mapped exactly as a scan maps them and the interval is applied
+    at query time, so any aggregate request for the same subjects and fields is answered exactly from it."""
+
+    def __init__(self, times: dict[str, array], rejected: Counter[str], rows_read: int, truncated: bool):
+        self.times, self.rejected, self.rows_read, self.truncated = times, rejected, rows_read, truncated
+
+    def count(self, subject: str, lo: datetime, hi: datetime) -> int:
+        t = self.times.get(subject)
+        if t is None:
+            return 0
+        return bisect_left(t, (hi - _EPOCH) // _US) - bisect_left(t, (lo - _EPOCH) // _US)
+
+
+_TOO_LARGE = object()  # the subject set has more indexed rows than allowed: aggregate scans the staged copy
+
+
 class FileExportAdapter:
-    def __init__(self, staged: StagedFile, fmt: FileFormat, mapping: FieldMapping, bounds: ImportBounds):
+    def __init__(self, staged: StagedFile, fmt: FileFormat, mapping: FieldMapping, bounds: ImportBounds, *,
+                 read_ahead_pages: int = 1, aggregate_index_rows: int | None = None):
+        """Performance tunables (19B, docs/perf/tuning.md; results are identical whatever their values):
+        `read_ahead_pages`: pages served from one scan of the staged copy (memory: that many pages of events);
+        1 rescans the copy for every page. `aggregate_index_rows`: most mapped in-scope rows held in the
+        aggregate index (8 bytes each), None: no index, every aggregate call scans the copy."""
         require_approved(mapping)
+        if read_ahead_pages < 1 or (aggregate_index_rows is not None and aggregate_index_rows < 1):
+            raise ValueError("read_ahead_pages and aggregate_index_rows must be positive")
         self.staged, self.fmt, self.mapping, self.bounds = staged, fmt, mapping, bounds
+        self.read_ahead_pages, self.aggregate_index_rows = read_ahead_pages, aggregate_index_rows
+        self._indexes: dict[tuple[frozenset[str], frozenset[str]], _Index | object] = {}
         self._provenance = Provenance(
             adapter=ADAPTER,
             adapter_version=ADAPTER_VERSION,
@@ -178,6 +208,8 @@ class FileExportAdapter:
     async def aggregate(self, request: AggregateRequest) -> AggregateResult:
         self._check(request)
         step = bucket_step(request)
+        if (indexed := await asyncio.to_thread(self._indexed_aggregate, request, step)) is not None:
+            return indexed
         tally = _Tally()
         try:
             counts = await asyncio.to_thread(
@@ -192,6 +224,11 @@ class FileExportAdapter:
                 truncated=False,
                 warnings=(self._failure_notice(e.reason),),
             )
+        return self._aggregate_result(request, tally, counts)
+
+    def _aggregate_result(
+        self, request: AggregateRequest, tally: _Tally, counts: Counter[tuple[str, datetime]]
+    ) -> AggregateResult:
         return AggregateResult(
             # a truncated scan leaves every bucket's true count unknown
             buckets=explicit_buckets(request, counts, complete=not tally.truncated),
@@ -199,6 +236,56 @@ class FileExportAdapter:
             truncated=tally.truncated,
             warnings=self._notices(tally),
         )
+
+    def _indexed_aggregate(self, request: AggregateRequest, step: timedelta) -> AggregateResult | None:
+        """The aggregate from the subject set's index, or None (no index allowed or possible, cancelled or the
+        staged copy gone): the caller then scans, which reports those cases exactly as before."""
+        if self.aggregate_index_rows is None or self._cancelled or not self.staged.path.is_file():
+            return None
+        key = (frozenset(request.subject_refs), frozenset(request.fields))
+        if key not in self._indexes:
+            try:
+                self._indexes[key] = self._build_index(key)
+            except FileRejected:
+                return None  # not cached: the scan reports the failure
+        index = self._indexes[key]
+        if not isinstance(index, _Index):
+            return None
+        iv, tally, counts = request.interval, _Tally(), Counter()
+        tally.rows_read, tally.rejected, tally.truncated = index.rows_read, Counter(index.rejected), index.truncated
+        t = floor_time(iv.start, step)
+        while t < iv.end:
+            lo, hi = max(t, iv.start), min(t + step, iv.end)
+            for s in request.subject_refs:
+                if n := index.count(s, lo, hi):
+                    counts[(s, t)] = n
+            t += step
+        for s in request.subject_refs:
+            tally.per_subject[s] = index.count(s, iv.start, iv.end)
+        return self._aggregate_result(request, tally, counts)
+
+    def _build_index(self, key: tuple[frozenset[str], frozenset[str]]) -> _Index | object:
+        subjects, keep = key
+        times: dict[str, list[int]] = {}
+        rejected: Counter[str] = Counter()
+        rows, held = 0, 0
+        reader = self._rows()
+        for n, values, reason in reader:
+            if self._cancelled:
+                raise FileRejected("cancelled")
+            rows += 1
+            if values is None:
+                rejected[reason or "unreadable"] += 1
+                continue
+            event = self._mapper.map(values, set(keep), f"row:{n}")  # exactly as _classify maps it
+            if isinstance(event, str):
+                rejected[event] += 1
+            elif event.subject_ref in subjects:
+                held += 1
+                if held > self.aggregate_index_rows:
+                    return _TOO_LARGE
+                times.setdefault(event.subject_ref, []).append((event.timestamp - _EPOCH) // _US)
+        return _Index({s: array("q", sorted(t)) for s, t in times.items()}, rejected, rows, reader.truncated)
 
     async def snapshot(self, request: SourceRequest) -> str | None:
         """Snapshot marker of this scope (04B): accepted and file-wide rejected row counts plus a SHA-256 over
@@ -220,18 +307,21 @@ class FileExportAdapter:
         return f"rows:{tally.per_subject.total()}:rejected:{tally.rejected.total()}:sha256:{sha[:32]}"
 
     async def stream_pages(self, request: SourceRequest) -> AsyncIterator[Page]:
-        """Pages ordered by (UTC timestamp, row number). Each page rescans the staged copy and keeps only the
-        next page in memory. File-wide rejected counts are reported on the first page of a fresh stream."""
+        """Pages ordered by (UTC timestamp, row number). Each scan of the staged copy keeps only the next
+        read_ahead_pages pages in memory. File-wide rejected counts are reported on the first page of a
+        fresh stream."""
         self._check(request)
         after, emitted = self._decode_cursor(request.cursor)
         limit = request.budget.max_rows
         size = min(request.page_size or self.bounds.max_page_size, self.bounds.max_page_size)
         first = request.cursor is None
         while not self._cancelled:
-            take = size if limit is None else max(0, min(size, limit - emitted))
+            # one scan serves up to read_ahead_pages pages (19B); each page is what a scan of its own would give
+            want = size * self.read_ahead_pages
+            want = want if limit is None else max(0, min(want, limit - emitted))
             tally = _Tally()
             try:
-                top = await asyncio.to_thread(self._next_rows, request, tally, after, take)
+                top = await asyncio.to_thread(self._next_rows, request, tally, after, want)
             except FileRejected as e:
                 yield Page(
                     events=(),
@@ -242,29 +332,35 @@ class FileExportAdapter:
                     resumable=False,
                 )
                 return
-            more = len(top) > take
-            rows = top[:take]
-            emitted += len(rows)
-            if rows:
-                after = (rows[-1][0], rows[-1][1])
-            budget_hit = more and limit is not None and emitted >= limit
-            done = not more or budget_hit
-            yield Page(
-                events=tuple(e for _, _, e in rows),
-                counts=PageCounts(
-                    returned=len(rows),
-                    matched_total=None if tally.truncated else tally.per_subject.total(),
-                    rejected=tally.rejected.total() if first else 0,
-                ),
-                coverage=self._coverage(request, tally, budget_hit=budget_hit) if done else (),
-                truncated=tally.truncated or budget_hit,
-                warnings=self._notices(tally) if first else (),
-                next_cursor=self._encode_cursor(after, emitted) if more else None,
-                resumable=True,
-            )
-            first = False
-            if done:
-                return
+            pos = 0
+            for _ in range(self.read_ahead_pages):
+                if self._cancelled:
+                    return
+                take = size if limit is None else max(0, min(size, limit - emitted))
+                rows = top[pos : pos + take]
+                pos += len(rows)
+                more = len(top) > pos  # top holds want + 1 rows when more remain past the served pages
+                emitted += len(rows)
+                if rows:
+                    after = (rows[-1][0], rows[-1][1])
+                budget_hit = more and limit is not None and emitted >= limit
+                done = not more or budget_hit
+                yield Page(
+                    events=tuple(e for _, _, e in rows),
+                    counts=PageCounts(
+                        returned=len(rows),
+                        matched_total=None if tally.truncated else tally.per_subject.total(),
+                        rejected=tally.rejected.total() if first else 0,
+                    ),
+                    coverage=self._coverage(request, tally, budget_hit=budget_hit) if done else (),
+                    truncated=tally.truncated or budget_hit,
+                    warnings=self._notices(tally) if first else (),
+                    next_cursor=self._encode_cursor(after, emitted) if more else None,
+                    resumable=True,
+                )
+                first = False
+                if done:
+                    return
 
     async def evidence_lookup(self, ref: EventRef, request: SourceRequest) -> EvidenceResult:
         self._check(request)

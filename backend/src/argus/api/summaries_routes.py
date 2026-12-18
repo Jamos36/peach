@@ -10,7 +10,8 @@ to source windows, change-point drill-down and comparisons across subjects of th
     POST /investigations/{job_id}/compare-subjects   {subjects, window?, level, narrative}
          side-by-side summaries of subjects of this run only; optional model narrative (a hypothesis)
     POST /investigations/{job_id}/summaries/{summary_id}/retain   {reason}
-         copy one summary into the case's retained evidence with its sha256
+         copy one daily or monthly summary into the case's retained evidence with its sha256; session summaries
+         are refused (409 session_not_retainable): record content is kept only by excerpt preservation (D-015)
 
 Gate: permission -> case membership (404) -> correlation module available (424) -> subjects of the run (any other
 subject: 403 scope_expansion_refused, audited; nothing is read) -> run data not expired (state expired). Windows
@@ -456,6 +457,11 @@ def retain_summary(job_id: str, summary_id: str, body: RetainRequest, request: R
     if s is None:
         raise ApiError(404, "summary_not_found", "no such summary for this job; it may have expired with the run")
     _subjects(j, who, "summaries.retain", (s.subject_ref,))
+    if s.level not in sm.RETAINABLE:
+        audit(conn, who.user_id, "summaries.retain", "job", job_id, sm.SessionNotRetainable.code)
+        conn.commit()
+        raise ApiError(409, sm.SessionNotRetainable.code, "session summaries are not retained; preserve the cited "
+                       "records as evidence excerpts instead (two-step preservation)")
     out = sm.retain(conn, j.case_id, sm.with_availability(s, j.avail), who.user_id, body.reason,
                     j.plan.retention.retained_evidence_days)
     audit(conn, who.user_id, "summaries.retain", "evidence", out.evidence_id, "granted" if out.created else "exists")

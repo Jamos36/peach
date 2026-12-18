@@ -1,6 +1,7 @@
 """Alert publication boundary. No external publisher exists: the deployment uses `LocalOnlyPublisher`, which keeps
-production alerts in the local queue and sends nothing anywhere. A future publisher (15C) plugs in here and is
-reached only through `publish`, which refuses anything but an authorized production alert."""
+production alerts in the local queue and sends nothing anywhere. Manual production alerts (15A) and rule alerts of
+activated revisions (15C, argus.alerts.rollout) reach it only through `publish`, which refuses anything but an
+authorized production alert. A future external publisher plugs in here (app.state.alert_publisher)."""
 
 from collections.abc import Callable
 from typing import Protocol

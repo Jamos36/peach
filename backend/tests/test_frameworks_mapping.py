@@ -9,7 +9,8 @@ from _frameworks_support import catalog, rule
 
 from argus.aigov import AIEvidence, EvidenceProvenance, ModelRef
 from argus.commands import CommandConfig, LaunchRecord, parse_launch
-from argus.contracts import FrameworkMapping, Interval
+from argus.contracts import FrameworkMapping, Interval, NormalizedEvent
+from argus.contracts.event import Provenance
 from argus.frameworks import FrameworkCatalog
 from argus.frameworks.mapping import (
     Decision,
@@ -19,6 +20,7 @@ from argus.frameworks.mapping import (
     aigov_facts,
     command_facts,
     decide,
+    event_facts,
     evidence,
     explanation_facts,
     fact,
@@ -247,3 +249,31 @@ def test_decisions_are_validated(cat, d, reason):
 def test_existing_mappings_without_13b_fields_still_load():
     m = FrameworkMapping(framework="attack", technique_id="T1105", catalog_version="17.1")
     assert m.matched_facts == () and m.source is None
+
+
+def test_record_facts_are_categorical_only():
+    """20C-D1: record values reach facts (and so the model and stored mappings) only as vocabulary tokens."""
+    cred = "pass" + "word=pw-x9q7z"
+    e = NormalizedEvent(source_id="src-1", source_event_id="eid-1", timestamp=T0, timestamp_precision="second",
+                        subject_ref="subj-a", action=f"act-1 {cred}", outcome="out-1", mapping_version="1",
+                        provenance=Provenance(adapter="adapter-1", adapter_version="0", retrieved_at=T0))
+    ids = {f.fact_id for f in event_facts(e, None)}
+    assert ids == {"source=src-1", "event.action=other", "event.outcome=out-1"}
+    facts = command_facts(_parsed(f"powershell.exe -c echo tok-1 {cred}"))
+    assert "command.executable=powershell" in {f.fact_id for f in facts}
+    assert all("pw-x9q7z" not in f.fact_id and "tok-1" not in f.fact_id for f in facts)
+
+
+def test_a_fact_folded_into_other_is_never_a_basis(cat):
+    """D-019: `event.action=other` is context only, in the rule and the model path."""
+    other = fact("event.action", "other", "substantive", "record")
+    assert other.category == "context"
+    cat.put_local_mapping(rule("lm-1", "attack", "T1059", any_of=("event.action=*",)))
+    alone = suggest(evidence([other]), cat)
+    assert alone.state == "abstained" and alone.reasons == ("insufficient_evidence",)
+    out = ModelOutput(abstain=False, candidates=[
+        ModelCandidate(framework="attack", external_id="T1059", matched_facts=["event.action=other"])])
+    r = suggest(evidence([URL, other]), cat, model=out)
+    assert ids(r) == []
+    assert {(x.source, x.reason) for x in r.rejected} == {("rule", "insufficient_evidence"),
+                                                           ("model", "insufficient_evidence")}

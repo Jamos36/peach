@@ -18,7 +18,7 @@ import hashlib
 import html
 import io
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any, Literal
 
 from .model import ReportModel, Totals, verified_totals
@@ -34,15 +34,15 @@ DRAFT_BANNER = "DRAFT: not signed off. Built from the case as it is now; it may 
 Row = tuple
 
 
-def _fmt(v: Any) -> str:
+def value_text(v: Any) -> str:
     if v is None:
         return "unknown"
     if isinstance(v, bool):
         return "yes" if v else "no"
     if isinstance(v, (list, tuple)):
-        return ", ".join(_fmt(x) for x in v) if v else "none"
+        return ", ".join(value_text(x) for x in v) if v else "none"
     if isinstance(v, dict):
-        return ", ".join(f"{k}: {_fmt(x)}" for k, x in v.items()) if v else "none"
+        return ", ".join(f"{k}: {value_text(x)}" for k, x in v.items()) if v else "none"
     if hasattr(v, "isoformat"):
         return v.isoformat()
     return str(v)
@@ -57,7 +57,7 @@ def _ref(r) -> str:
     return " / ".join(parts)
 
 
-def _doc(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
+def doc_rows(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
     """The document outline shared by Markdown and HTML."""
     yield ("h", 1, f"Investigation report: {m.case.title}")
     if draft:
@@ -67,11 +67,11 @@ def _doc(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
            + (f" finding {m.scope.finding_id}" if m.scope.finding_id else ""))
     yield ("kv", "Case outcome", m.case.outcome + (f" ({m.case.outcome_note})" if m.case.outcome_note else ""))
     yield ("kv", "Case owner", m.case.owner)
-    yield ("kv", "Generated", f"{_fmt(m.generated_at)} by {m.generated_by}")
-    yield ("kv", "Redaction", m.redaction.profile + (f" (excluded: {_fmt(m.redaction.exclude)})"
+    yield ("kv", "Generated", f"{value_text(m.generated_at)} by {m.generated_by}")
+    yield ("kv", "Redaction", m.redaction.profile + (f" (excluded: {value_text(m.redaction.exclude)})"
                                                      if m.redaction.exclude else " (nothing excluded)"))
     if m.period:
-        yield ("kv", "Period", f"{_fmt(m.period.start)} to {_fmt(m.period.end)} ({m.period.basis})")
+        yield ("kv", "Period", f"{value_text(m.period.start)} to {value_text(m.period.end)} ({m.period.basis})")
     else:
         yield ("kv", "Period", "no run in scope")
 
@@ -84,7 +84,7 @@ def _doc(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
                      ("Challenges", t.challenges), ("Alerts", t.alerts),
                      ("Alerts by status", t.alerts_by_status), ("Notes", t.notes),
                      ("Coverage gap windows", t.windows_gap), ("Events examined", t.events_examined)):
-        yield ("kv", label, _fmt(v))
+        yield ("kv", label, value_text(v))
 
     yield ("h", 2, "Runs, selection and source coverage")
     if not m.runs:
@@ -93,21 +93,21 @@ def _doc(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
     for r in m.runs:
         yield ("h", 3, f"Run {r.run_id} ({r.job_id})")
         for label, v in (("State", r.state), ("Test run", r.test), ("Purpose", r.purpose), ("Launched by", r.actor),
-                         ("Approved scope", r.scope_ref), ("Interval", (f"{_fmt(r.interval.start)} to "
-                                                                       f"{_fmt(r.interval.end)}")),
+                         ("Approved scope", r.scope_ref), ("Interval", (f"{value_text(r.interval.start)} to "
+                                                                       f"{value_text(r.interval.end)}")),
                          ("Sources", r.source_ids), ("Subjects", r.subject_ids), ("Modules", r.modules),
                          ("Analysis mode", r.analysis_mode), ("Plan hash", r.plan_hash)):
-            yield ("kv", label, _fmt(v))
+            yield ("kv", label, value_text(v))
         s = r.selection
         if s.recorded:
-            yield ("kv", "Selection", (f"{s.method} ({s.origin}), submitted {_fmt(s.raw_count)}, unique "
-                                      f"{_fmt(s.unique_count)}, duplicates removed {_fmt(s.duplicates_removed)}"))
+            yield ("kv", "Selection", (f"{s.method} ({s.origin}), submitted {value_text(s.raw_count)}, unique "
+                                      f"{value_text(s.unique_count)}, duplicates removed {value_text(s.duplicates_removed)}"))
             if s.exclusions:
-                yield ("kv", "Selection exclusions", _fmt({e.reason: e.count for e in s.exclusions}))
+                yield ("kv", "Selection exclusions", value_text({e.reason: e.count for e in s.exclusions}))
             if s.method == "random_sample":
-                yield ("kv", "Random sample", (f"seed {_fmt(s.seed)}, as of {_fmt(s.as_of)}, size "
-                                              f"{_fmt(s.sample_size)}, eligible {_fmt(s.eligible_count)}, shortage "
-                                              f"{_fmt(s.shortage)}, roster {_fmt(s.roster)}"))
+                yield ("kv", "Random sample", (f"seed {value_text(s.seed)}, as of {value_text(s.as_of)}, size "
+                                              f"{value_text(s.sample_size)}, eligible {value_text(s.eligible_count)}, shortage "
+                                              f"{value_text(s.shortage)}, roster {value_text(s.roster)}"))
             if s.source_case:
                 yield ("kv", "Selected from case", s.source_case)
         else:
@@ -117,9 +117,9 @@ def _doc(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
             yield ("kv", "Coverage label", (f"{p.label} (policy {p.requested}"
                                            f"{'' if p.policy_recorded else ', not yet recorded'})"))
             if p.reasons:
-                yield ("kv", "Why partial", _fmt(p.reasons))
+                yield ("kv", "Why partial", value_text(p.reasons))
             if p.sampled_stages:
-                yield ("kv", "Sampled stages", _fmt(p.sampled_stages))
+                yield ("kv", "Sampled stages", value_text(p.sampled_stages))
         else:
             yield ("kv", "Coverage label", f"unknown ({p.reason})")
         if r.coverage_state == "expired":
@@ -127,15 +127,15 @@ def _doc(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
         for c in r.coverage:
             st = per[(r.job_id, c.source_id)]
             yield ("kv", f"Source {c.source_id}",
-                   f"status now {c.status}, last success {_fmt(c.last_success_at)}"
+                   f"status now {c.status}, last success {value_text(c.last_success_at)}"
                    + (f", last failure {c.last_failure_code}" if c.last_failure_code else "")
                    + f"; windows examined {st.windows_examined}, incomplete {st.windows_incomplete}, not committed "
-                     f"{st.windows_not_committed}; events examined {_fmt(st.events_examined)}"
+                     f"{st.windows_not_committed}; events examined {value_text(st.events_examined)}"
                    + (f", at least {st.events_observed_incomplete} more in incomplete windows"
                       if st.windows_incomplete else ""))
             for w in c.windows:
                 if w.state != "examined":
-                    yield ("li", f"Gap {c.source_id}: {_fmt(w.start)} to {_fmt(w.end)} {w.state}"
+                    yield ("li", f"Gap {c.source_id}: {value_text(w.start)} to {value_text(w.end)} {w.state}"
                            + (f" (at least {w.events_observed} events observed)" if w.events_observed else ""))
 
     yield ("h", 2, "Findings")
@@ -144,13 +144,13 @@ def _doc(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
     for f in m.findings:
         yield ("h", 3, f"Finding {f.finding_id} version {f.version}")
         for label, v in (("Run", f"{f.run_id} ({f.job_id})"), ("Subject", f.subject_ref),
-                         ("Period", f"{_fmt(f.period.start)} to {_fmt(f.period.end)}"),
+                         ("Period", f"{value_text(f.period.start)} to {value_text(f.period.end)}"),
                          ("Disposition", f.disposition + (f" by {f.disposition_by}" if f.disposition_by else "")
                           + (f": {f.disposition_reason}" if f.disposition_reason else "")),
                          ("Severity", f.severity), ("Evidence confidence", f.evidence_confidence),
                          ("Novelty", f.novelty), ("Uncertainty", f.uncertainty), ("Model review", f.review_state),
-                         ("Model", f.model), ("Selected by", f"{f.created_by} at {_fmt(f.created_at)}")):
-            yield ("kv", label, _fmt(v))
+                         ("Model", f.model), ("Selected by", f"{f.created_by} at {value_text(f.created_at)}")):
+            yield ("kv", label, value_text(v))
         yield ("h", 4, "Claims")
         if not f.claims:
             yield ("p", "No active claim.")
@@ -167,7 +167,7 @@ def _doc(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
         for x in f.missing_evidence:
             yield ("li", f"Missing evidence: {x}")
         for x in f.removed_claims:
-            yield ("li", f"Removed claim ({x.by}, {x.reason}, {_fmt(x.at)}): {x.text}")
+            yield ("li", f"Removed claim ({x.by}, {x.reason}, {value_text(x.at)}): {x.text}")
         for x in f.mappings:
             for fact in x.contrary_facts:
                 yield ("li", f"Contrary to {x.framework} {x.technique_id}: {fact}")
@@ -175,22 +175,22 @@ def _doc(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
         for e in f.evidence:
             text = f"{_ref(e.ref)}: {e.state}"
             if e.state == "live":
-                text += f" (re-readable until {_fmt(e.live_until)}; not re-read for this report)"
+                text += f" (re-readable until {value_text(e.live_until)}; not re-read for this report)"
             elif e.state == "preserved":
-                text += f" (excerpt {e.evidence_id}, sha256 {e.sha256}, intact {_fmt(e.intact)})"
+                text += f" (excerpt {e.evidence_id}, sha256 {e.sha256}, intact {value_text(e.intact)})"
             else:
                 text += f" ({e.reason})"
             if e.excerpt:
-                text += f"; excerpt: {_fmt({k: v for k, v in e.excerpt.items() if v is not None})}"
+                text += f"; excerpt: {value_text({k: v for k, v in e.excerpt.items() if v is not None})}"
             yield ("li", text)
         yield ("h", 4, "Framework mappings")
         if not f.mappings:
             yield ("p", "None.")
         for x in f.mappings:
             yield ("li", f"{x.framework} {x.technique_id}: {x.analyst_decision} (catalog {x.catalog_version}, "
-                         f"sha256 {_fmt(x.catalog_sha256)}, source {_fmt(x.source)})"
-                   + (f", decided by {x.decided_by} at {_fmt(x.decided_at)}" if x.decided_by else "")
-                   + (f"; matched {_fmt(x.matched_facts)}" if x.matched_facts else "")
+                         f"sha256 {value_text(x.catalog_sha256)}, source {value_text(x.source)})"
+                   + (f", decided by {x.decided_by} at {value_text(x.decided_at)}" if x.decided_by else "")
+                   + (f"; matched {value_text(x.matched_facts)}" if x.matched_facts else "")
                    + (f"; note: {x.note}" if x.note else ""))
         yield ("h", 4, "Challenges and verdicts")
         if not f.challenges:
@@ -198,7 +198,7 @@ def _doc(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
         for x in f.challenges:
             outcomes = "; ".join(f"claim {o.claim} {o.final}" + (f" ({o.reason})" if o.reason else "")
                                  for o in x.outcomes)
-            yield ("li", f"{x.kind} by {x.analyst} at {_fmt(x.at)} on version {x.base_version}"
+            yield ("li", f"{x.kind} by {x.analyst} at {value_text(x.at)} on version {x.base_version}"
                    + (f" -> version {x.result_version}" if x.result_version else "")
                    + (f"; model {x.model_state}" if x.model_state else "")
                    + (f"; {outcomes}" if outcomes else "") + (f"; {x.decision}" if x.decision else "")
@@ -209,7 +209,7 @@ def _doc(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
         yield ("p", "No alert in scope.")
     for a in m.alerts:
         yield ("li", f"{a.alert_id}: {a.status}, {a.mode}, {a.origin}" + (f" rule {a.rule_ref}" if a.rule_ref else "")
-               + f", subject {_fmt(a.subject_ref)}, {_fmt(a.period.start)} to {_fmt(a.period.end)}, "
+               + f", subject {value_text(a.subject_ref)}, {value_text(a.period.start)} to {value_text(a.period.end)}, "
                  f"{a.evidence} references" + (f", finding {a.finding_id}" if a.finding_id else "")
                + f", raised by {a.author}: {a.reason}")
 
@@ -219,7 +219,7 @@ def _doc(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
     elif not m.notes:
         yield ("p", "No notes.")
     for n in m.notes:
-        yield ("li", f"[{n.note_id}] {n.author}, {_fmt(n.created_at)}"
+        yield ("li", f"[{n.note_id}] {n.author}, {value_text(n.created_at)}"
                + (f" (corrects {n.corrects})" if n.corrects else "") + f": {n.text}")
 
     yield ("h", 2, "Recommendations")
@@ -231,7 +231,7 @@ def _doc(m: ReportModel, t: Totals, draft: bool) -> Iterator[Row]:
     yield ("h", 2, "Reviewer sign-off")
     if m.sign_off:
         yield ("kv", "Reviewer", m.sign_off.reviewer)
-        yield ("kv", "Signed", _fmt(m.sign_off.signed_at))
+        yield ("kv", "Signed", value_text(m.sign_off.signed_at))
         yield ("kv", "Report version", str(m.sign_off.version))
         yield ("p", m.sign_off.statement)
     else:
@@ -256,9 +256,12 @@ def md_escape(text: str) -> str:
 
 
 def render_md(m: ReportModel, draft: bool = False) -> str:
-    t = verified_totals(m)
+    return md_outline(doc_rows(m, verified_totals(m), draft))
+
+
+def md_outline(rows: Iterable[Row]) -> str:
     out = []
-    for row in _doc(m, t, draft):
+    for row in rows:
         if row[0] == "h":
             out.append(f"\n{'#' * row[1]} {md_escape(row[2])}\n")
         elif row[0] == "kv":
@@ -285,7 +288,10 @@ def _h(text: str) -> str:
 
 
 def render_html(m: ReportModel, draft: bool = False) -> str:
-    t = verified_totals(m)
+    return html_outline(doc_rows(m, verified_totals(m), draft), f"Investigation report: {m.case.title}")
+
+
+def html_outline(rows: Iterable[Row], title: str) -> str:
     body: list[str] = []
     open_list: str | None = None
 
@@ -302,7 +308,7 @@ def render_html(m: ReportModel, draft: bool = False) -> str:
             body.append(f"<{tag}>")
             open_list = tag
 
-    for row in _doc(m, t, draft):
+    for row in rows:
         if row[0] == "h":
             close()
             body.append(f"<h{row[1]}>{_h(row[2])}</h{row[1]}>")
@@ -317,7 +323,7 @@ def render_html(m: ReportModel, draft: bool = False) -> str:
             cls = ' class="draft"' if row[1] == DRAFT_BANNER else ""
             body.append(f"<p{cls}>{_h(row[1])}</p>")
     close()
-    title = _h(f"Investigation report: {m.case.title}")
+    title = _h(title)
     return ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
             f"<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">"
             "<meta name=\"referrer\" content=\"no-referrer\">"
@@ -331,7 +337,7 @@ _FORMULA = ("=", "+", "-", "@", "\t", "\r")
 
 def csv_cell(value: Any) -> str:
     """A cell value spreadsheets never evaluate: a leading formula character (after any spaces) gets a quote."""
-    text = _CONTROL.sub("", _fmt(value) if not isinstance(value, str) else value)
+    text = _CONTROL.sub("", value_text(value) if not isinstance(value, str) else value)
     stripped = text.lstrip(" ")
     if text.startswith(_FORMULA) or stripped.startswith(_FORMULA):
         return "'" + text
@@ -371,7 +377,7 @@ def _csv_rows(m: ReportModel, t: Totals) -> Iterator[tuple[str, str, str, Any]]:
             yield ("source_status", f"{r.job_id}/{c.source_id}", "last_success_at", c.last_success_at)
             yield ("source_status", f"{r.job_id}/{c.source_id}", "last_failure_code", c.last_failure_code)
             for w in c.windows:
-                yield ("window", f"{r.job_id}/{c.source_id}/{_fmt(w.start)}", w.state,
+                yield ("window", f"{r.job_id}/{c.source_id}/{value_text(w.start)}", w.state,
                        w.events if w.state == "examined" else w.events_observed)
     for f in m.findings:
         fid = f"{f.finding_id}@{f.version}"
@@ -394,7 +400,7 @@ def _csv_rows(m: ReportModel, t: Totals) -> Iterator[tuple[str, str, str, Any]]:
         for e in f.evidence:
             yield ("evidence", fid, e.state, _ref(e.ref))
             if e.state == "preserved":
-                yield ("evidence_preserved", fid, e.evidence_id or "", f"sha256 {e.sha256}, intact {_fmt(e.intact)}")
+                yield ("evidence_preserved", fid, e.evidence_id or "", f"sha256 {e.sha256}, intact {value_text(e.intact)}")
             elif e.reason:
                 yield ("evidence_reason", fid, _ref(e.ref), e.reason)
             for k, v in (e.excerpt or {}).items():
@@ -402,18 +408,18 @@ def _csv_rows(m: ReportModel, t: Totals) -> Iterator[tuple[str, str, str, Any]]:
                     yield ("excerpt", f"{fid}/{e.evidence_id}", k, v)
         for x in f.mappings:
             yield ("mapping", fid, f"{x.framework} {x.technique_id}",
-                   f"{x.analyst_decision}; catalog {x.catalog_version}; sha256 {_fmt(x.catalog_sha256)}")
+                   f"{x.analyst_decision}; catalog {x.catalog_version}; sha256 {value_text(x.catalog_sha256)}")
             for fact in x.contrary_facts:
                 yield ("mapping_contrary", fid, x.technique_id, fact)
         for x in f.challenges:
-            yield ("challenge", fid, f"{x.kind}@{_fmt(x.at)}",
+            yield ("challenge", fid, f"{x.kind}@{value_text(x.at)}",
                    "; ".join(f"claim {o.claim} {o.final}" for o in x.outcomes) or (x.decision or x.reason or ""))
     for a in m.alerts:
         for k in ("job_id", "status", "mode", "origin", "rule_ref", "finding_id", "subject_ref", "reason", "author",
                   "evidence"):
             yield ("alert", a.alert_id, k, getattr(a, k))
     for n in m.notes:
-        yield ("note", str(n.note_id), f"{n.author} {_fmt(n.created_at)}", n.text)
+        yield ("note", str(n.note_id), f"{n.author} {value_text(n.created_at)}", n.text)
     if "recommendations" not in m.redaction.exclude:
         yield ("recommendations", "", "text", m.recommendations)
     if m.sign_off:
@@ -421,16 +427,27 @@ def _csv_rows(m: ReportModel, t: Totals) -> Iterator[tuple[str, str, str, Any]]:
             yield ("sign_off", "", k, v)
 
 
-def render_csv(m: ReportModel, draft: bool = False) -> str:
-    t = verified_totals(m)
+def table_rows(m: ReportModel, t: Totals, draft: bool) -> Iterator[tuple[str, str, str, Any]]:
+    """The long-form rows of the report (CSV, XLSX), the draft notice first."""
+    if draft:
+        yield ("draft", "", "notice", DRAFT_BANNER)
+    yield from _csv_rows(m, t)
+
+
+TABLE_HEADER = ("section", "item", "field", "value")
+
+
+def csv_table(rows: Iterable[tuple]) -> str:
     buf = io.StringIO()
     w = csv.writer(buf, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
-    w.writerow(("section", "item", "field", "value"))
-    if draft:
-        w.writerow(("draft", "", "notice", DRAFT_BANNER))
-    for row in _csv_rows(m, t):
+    w.writerow(TABLE_HEADER)
+    for row in rows:
         w.writerow(tuple(csv_cell(c) for c in row))
     return buf.getvalue()
+
+
+def render_csv(m: ReportModel, draft: bool = False) -> str:
+    return csv_table(table_rows(m, verified_totals(m), draft))
 
 
 RENDERERS = {"md": render_md, "html": render_html, "csv": render_csv}

@@ -316,19 +316,24 @@ def test_analyst_time_is_configured_when_set_and_measured_when_reviews_exist(env
     t = get_metrics(env, rid, rep).json()["analyst_time"]
     assert (t["basis"], t["minutes_per_alert"], t["historical_minutes"], t["expected_minutes_per_day"]) == (
         "configured", 12.0, 24.0, 6.0)
-    # two reviewed alerts of this rule (rollout approval inserted directly: 15C creates it in production)
+    # two reviewed alerts of this rule (rollout approval and activation inserted directly; 15C creates them)
     with env.db.transaction() as conn:
         rev = conn.execute("SELECT content_hash FROM rule_revisions WHERE rule_id = ?", (rid,)).fetchone()[0]
         approver = conn.execute("SELECT id FROM users WHERE username = 'approver-1'").fetchone()[0]
         author = conn.execute("SELECT id FROM users WHERE username = 'user-a'").fetchone()[0]
-        conn.execute("INSERT INTO rule_approvals (rule_id, revision, revision_hash, level, approver, approved_at) "
-                     "VALUES (?, 1, ?, 'limited_rollout', ?, 'a')", (rid, rev, approver))
+        aid = conn.execute("INSERT INTO rule_approvals (rule_id, revision, revision_hash, level, approver, "
+                           "approved_at) VALUES (?, 1, ?, 'limited_rollout', ?, 'a')", (rid, rev, approver)).lastrowid
+        conn.execute("INSERT INTO rule_rollout_approvals (approval_id, replay_id, shadow_runs, forecast_json, "
+                     "case_ids_json, subject_refs_json, max_alerts_per_day) VALUES (?, 'rpl-1', 1, '{}', ?, '[]', 5)",
+                     (aid, f'["{env.case}"]'))
+        conn.execute("INSERT INTO rule_activations (id, rule_id, revision, approval_id, daily_ceiling, state, "
+                     "activated_by, activated_at) VALUES ('act-1', ?, 1, ?, 5, 'active', ?, 'a')", (rid, aid, approver))
         for n, (created, closed) in enumerate((("2026-01-01T10:00:00.000000+00:00", "2026-01-01T10:20:00.000000+00:00"),
                                                ("2026-01-02T10:00:00.000000+00:00", "2026-01-02T10:40:00.000000+00:00"))):
             aid = f"alr-{n}"
             conn.execute("INSERT INTO alerts (id, case_id, job_id, author, reason, period_start, period_end, "
                          "evidence_json, rule_ref, mode, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'r', "
-                         "'a', 'b', '[]', ?, 'test', 'closed_valid', ?, ?)",
+                         "'a', 'b', '[]', ?, 'production', 'closed_valid', ?, ?)",
                          (aid, env.case, env.job, author, f"{rid}@1", created, closed))
             conn.execute("INSERT INTO audit (at, actor, action, object_type, object_id, outcome) VALUES "
                          "(?, ?, 'alert.status', 'alert', ?, 'in_review')", (created, author, aid))

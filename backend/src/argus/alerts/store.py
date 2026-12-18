@@ -1,9 +1,10 @@
 """Alert records, the production gate, review status transitions, assignment and notes."""
 
+import json
 import sqlite3
 import uuid
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date
 from typing import Literal
 
@@ -54,7 +55,7 @@ class AlertView(Contract):
     finding_id: str | None
     finding_version: int | None
     origin: Literal["manual", "rule"]
-    rule_ref: str | None  # None: manual alert (rules arrive with 15B)
+    rule_ref: str | None  # None: manual alert; rule@revision for a rule alert (15C)
     author: str
     author_name: str
     reason: str
@@ -62,6 +63,7 @@ class AlertView(Contract):
     period: Interval
     day: date  # UTC day of the period start: the queue's day group
     evidence: tuple[EventRef, ...]
+    output_refs: tuple[str, ...] = ()  # rule alerts: opaque references to the stored run outputs that matched
     mode: Mode
     status: Status
     assignee: str | None
@@ -137,6 +139,37 @@ def create_manual(conn: sqlite3.Connection, settings: Settings, publisher: Alert
     return view
 
 
+def create_rule_alert(conn: sqlite3.Connection, settings: Settings, publisher: AlertPublisher, *,
+                      rule_check: Callable[[str, str], bool], rule_ref: str, actor: str, case_id: str, job_id: str,
+                      run_is_test: bool, period: Interval, subject_ref: str, reason: str,
+                      output_refs: tuple[str, ...]) -> AlertView:
+    """The single creation path for rule-originated alerts (15C), called only by argus.alerts.rollout for a match of
+    an activated revision. The same service gates as a manual production alert apply (command basis policy,
+    production authorization, non-test run), then the rule publication guard (argus.rules.guard.rule_check: live
+    rollout approval, active activation, no pause, ceilings). Any failed gate raises before anything is written.
+    `actor` is the user who activated the revision. The alert is a production alert in `open` status, handed to
+    the deployment's publisher. The caller holds the transaction (no commit here)."""
+    basis = (f"rule:{rule_ref}",)
+    if block := command_block(basis):
+        raise AlertError(422, block, "a rule alert needs a rule basis")
+    if block := production_block(settings, run_is_test, "production"):
+        raise AlertError(403, block, "production rule alerts are not authorized here")
+    if not rule_check(rule_ref, "production"):
+        raise AlertError(403, "rule_not_publishable", "the rule revision may not publish now")
+    alert_id = f"alr-{uuid.uuid4().hex}"
+    now = ts(now_utc())
+    conn.execute(
+        "INSERT INTO alerts (id, case_id, job_id, finding_id, finding_version, author, reason, subject_ref, "
+        "period_start, period_end, evidence_json, rule_ref, output_refs_json, mode, status, created_at, updated_at, "
+        "expires_at) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, '[]', ?, ?, 'production', 'open', ?, ?, ?)",
+        (alert_id, case_id, job_id, actor, reason, subject_ref, ts(period.start), ts(period.end), rule_ref,
+         json.dumps(list(output_refs)), now, now, retention_expiry(conn, "alerts")))
+    audit(conn, actor, "alert.create", "alert", alert_id, f"rule:{rule_ref}")
+    view = get(conn, alert_id)
+    publish(settings, publisher, view, lambda ref, mode: ref == rule_ref and mode == "production")  # checked above
+    return view
+
+
 # Reading -----------------------------------------------------------------------------------------------------
 
 _SELECT = ("SELECT a.*, au.username AS author_name, asg.username AS assignee_name FROM alerts a "
@@ -161,6 +194,7 @@ def _views(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[AlertView]
             finding_version=r["finding_version"], origin="rule" if r["rule_ref"] else "manual", rule_ref=r["rule_ref"],
             author=r["author"], author_name=r["author_name"], reason=r["reason"], subject_ref=r["subject_ref"],
             period=period, day=period.start.date(), evidence=_REFS.validate_json(r["evidence_json"]),
+            output_refs=tuple(json.loads(r["output_refs_json"])) if r["output_refs_json"] else (),
             mode=r["mode"], status=r["status"], assignee=r["assignee"], assignee_name=r["assignee_name"],
             created_at=r["created_at"], updated_at=r["updated_at"], notes=tuple(notes[r["id"]])))
     return out

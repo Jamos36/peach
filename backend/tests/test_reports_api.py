@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -21,6 +22,7 @@ from argus.auth import create_session
 from argus.cases import create_case
 from argus.db import now_utc as _now
 from argus.db import ts
+from argus.reports import formats as rf
 from argus.reports.render import md_escape
 
 MODULES = frozenset({"file_export", "analytics", "discovery", "inference", "alerts"})
@@ -52,9 +54,9 @@ def draft(e, user="user-a", case=None, **params):
     return e.c.get(f"{API}/cases/{case or e.case}/report", params=params, headers=e.h[user])
 
 
-def sign(e, sha, user="user-a", statement="statement-1", **scope):
-    return e.c.post(f"{API}/cases/{e.case}/reports", json={"statement": statement, "content_sha256": sha, **scope},
-                    headers=e.h[user])
+def sign(e, sha, user="user-a", statement="statement-1", ack=True, **scope):
+    body = {"statement": statement, "content_sha256": sha, "reconciliation_acknowledged": ack, **scope}  # 09C
+    return e.c.post(f"{API}/cases/{e.case}/reports", json=body, headers=e.h[user])
 
 
 def export(e, vid, fmt, user="user-a", **body):
@@ -299,3 +301,78 @@ def test_alert_reviewers_and_approvers_cannot_build_reports(env):
         token = create_session(conn, approver, timedelta(hours=1))
     r = env.c.get(f"{API}/cases/{env.case}/report", headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 403
+
+
+# Formats and briefings (17C) ---------------------------------------------------------------------------------
+
+def test_formats_list_availability_and_a_missing_renderer_hides_its_format(env, monkeypatch):
+    r = env.c.get(f"{API}/report-formats", headers=env.h["user-a"])
+    assert r.status_code == 200 and [x["format"] for x in r.json() if x["available"]] == list(rf.FORMATS)
+    populated(env)
+    vid = sign(env, draft(env).json()["content_sha256"]).json()["version_id"]
+    docx = export(env, vid, "docx").json()  # recorded while its renderer worked
+
+    for fmt in ("pdf", "docx"):
+        monkeypatch.setitem(rf.RENDERERS, fmt, replace(rf.RENDERERS[fmt], probe=lambda: "font_missing"))
+    rf.probe_cache_clear()
+    listed = {x["format"]: x for x in env.c.get(f"{API}/report-formats", headers=env.h["user-a"]).json()}
+    assert (listed["pdf"]["available"], listed["pdf"]["reason"]) == (False, "font_missing")
+    assert listed["xlsx"]["available"] is True
+    for r in (draft(env, format="pdf"), rendered_response(env, "pdf"), export(env, vid, "pdf"),
+              export(env, vid, "pdf", briefing=True)):
+        assert (r.status_code, r.json()["code"]) == (422, "renderer_unavailable"), r.json()
+    v2 = sign(env, draft(env).json()["content_sha256"]).json()
+    assert not {"pdf", "briefing:pdf", "docx", "briefing:docx"} & set(v2["rendered_sha256"])
+    assert {"md", "briefing:md", "xlsx", "briefing:xlsx", "json"} <= set(v2["rendered_sha256"])
+    r = env.c.get(f"{API}/exports/{docx['export_id']}", headers=env.h["user-a"])
+    assert (r.status_code, r.json()["code"]) == (410, "renderer_unavailable")
+    monkeypatch.undo()
+    rf.probe_cache_clear()
+    assert env.c.get(f"{API}/exports/{docx['export_id']}", headers=env.h["user-a"]).status_code == 200
+
+
+def rendered_response(e, fmt, **params):
+    return e.c.get(f"{API}/cases/{e.case}/report/render", params={"format": fmt, **params}, headers=e.h["user-a"])
+
+
+def test_every_enabled_format_and_briefing_exports_and_verifies(env):
+    populated(env)
+    v = sign(env, draft(env).json()["content_sha256"]).json()
+    keys = {rf.key(f, b) for f in rf.FORMATS for b in (False, True)}
+    assert set(v["rendered_sha256"]) == keys
+    made = []
+    for fmt in rf.FORMATS:
+        for briefing in (False, True):
+            e = export(env, v["version_id"], fmt, briefing=briefing)
+            assert e.status_code == 201, e.json()
+            assert e.json()["sha256"] == v["rendered_sha256"][rf.key(fmt, briefing)]  # same bytes as signed
+            assert (e.json()["format"], e.json()["briefing"]) == (fmt, briefing)
+            red = export(env, v["version_id"], fmt, briefing=briefing, profile="external").json()
+            r = env.c.get(f"{API}/exports/{red['export_id']}", headers=env.h["user-a"])
+            assert r.status_code == 200 and hashlib.sha256(r.content).hexdigest() == red["sha256"]
+            assert r.headers["content-type"].split(";")[0] == rf.RENDERERS[fmt].content_type.split(";")[0]
+            kind = "briefing" if briefing else "report"
+            assert f'filename="{kind}-{env.case}-v1-' in r.headers["content-disposition"]
+            # Zip parts are stored, PDF text is ASCII: excluded values would show in the raw bytes.
+            assert [x for x in (b"subj-a", b"user-a", b"note-zq") if x in r.content] == [], (fmt, briefing)
+            made += [e.json(), red]
+    listed = env.c.get(f"{API}/cases/{env.case}/exports", headers=env.h["user-a"]).json()
+    assert {(x["export_id"], x["format"], x["briefing"]) for x in listed} == {
+        (x["export_id"], x["format"], x["briefing"]) for x in made}
+
+
+def test_drafts_preview_text_formats_and_download_binary_ones(env):
+    fid = populated(env)
+    j = draft(env, format="json").json()
+    body = json.loads(j["rendered"])
+    assert (body["schema"], body["draft"], body["report"]["case"]["case_id"]) == ("argus.report/1", True, env.case)
+    p = draft(env, format="pdf").json()
+    assert (p["format"], p["rendered"], p["briefing"]) == ("pdf", None, False)
+    b = draft(env, format="md", briefing="true").json()
+    assert b["briefing"] is True and b["rendered"].startswith("# Briefing\\: ")
+    r = rendered_response(env, "pdf", briefing="true")
+    assert r.status_code == 200 and r.content.startswith(b"%PDF-1.4")
+    assert f'filename="briefing-draft-{env.case}.pdf"' in r.headers["content-disposition"]
+    scoped = json.loads(draft(env, finding_id=fid, format="json", briefing="true").json()["rendered"])["briefing"]
+    assert scoped["scope"]["kind"] == "finding" and [f["finding_id"] for f in scoped["findings"]] == [fid]
+    assert scoped["summary"]["findings"] == 1 and scoped["coverage_limits"]

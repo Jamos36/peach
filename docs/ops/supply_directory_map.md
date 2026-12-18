@@ -21,7 +21,6 @@ offline bundle builder.
 | `/opt/argus-supply/debs/` | System packages, only for the `mssql` extra (unixODBC, ODBC driver) | `artifacts.toml` |
 | `/opt/argus-supply/frameworks/attack/` | MITRE ATT&CK Enterprise STIX bundle, versioned file name | `artifacts.toml` (task 13A imports with checksum) |
 | `/opt/argus-supply/frameworks/atlas/` | MITRE ATLAS data, versioned file name | `artifacts.toml` |
-| `/opt/argus-supply/models/tiktoken/` | tiktoken encoding files, only if token counting is used (set `TIKTOKEN_CACHE_DIR`) | `artifacts.toml` |
 | `/opt/argus-supply/models/<model-name>/` | Optional local model weights; default is internal inference servers, so normally empty | `artifacts.toml` |
 
 Base image tags are candidates. The target host architecture (amd64 or arm64; Windows or Linux
@@ -40,7 +39,7 @@ Fixed by task 01A; details and host preparation in `docs/ops/deploy.md`.
 | `/var/argus/state/` | `/srv/argus/state/` | read-write | SQLite durable state. Back this up with findings. |
 | `/var/argus/scratch/` | tmpfs, `size=$ARGUS_SCRATCH_SIZE` (or a size-limited filesystem) | read-write | Per-job Polars/DuckDB spill; deleted on job completion, cancellation or recovery. Never backed up. |
 
-Internal CA bundle, framework snapshots and tiktoken files get mount paths when their tasks (20A, 13A, 07A)
+Internal CA bundle and framework snapshots get mount paths when their tasks (20A, 13A, 07A)
 add the matching settings.
 
 ## 3. Who verifies, and how
@@ -48,6 +47,15 @@ add the matching settings.
 The operator who places an artifact verifies it before the build, and the Ops reviewer re-checks
 the result before an image is accepted. Record the outcome (date, artifact, pass/fail) in the site
 change record, not in this repository.
+
+All at once (wheels, npm tarballs or npm cache, base image tarballs, framework snapshots; sha256 and size from
+the inventory, exit 1 on anything missing, mismatched or without a recorded hash):
+
+```bash
+python3 deploy/supply/verify_supply.py /opt/argus-supply        # --optional: extras, models, debs; --json
+```
+
+The manual equivalents follow.
 
 Wheels (expected value: inventory `SHA-256` column without the `sha256:` prefix):
 

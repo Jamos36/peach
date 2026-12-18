@@ -15,13 +15,16 @@ Rules:
   back: `source_expired` (before the source's retention floor), `source_removed`, `source_module_unavailable`,
   `source_disconnected` (04D), `scope_expired` / `scope_denied:<code>` (approved scope no longer holds),
   `not_committed`. A session whose source read failed carries `source_read_failed:<code>`.
-- Content is never summarized: counts, dates, source ids, coverage codes, analytics labels and feature keys
-  (already stored as job-scoped analytics), event references. Sessions hold references, never event values
-  other than the action category counts.
+- Content is never summarized: counts, dates, source ids, coverage codes, analytics labels, approved command
+  families and event references. Action keys (session counts, daily `action_rate` counts and flag keys) are
+  categorical only: `argus.inference.redact.category` keeps a short vocabulary-like action name and folds
+  anything else (credentials, identifiers, paths, free text, opaque tokens) into `other` (20C-D2).
 - Summaries are temporary: stored job-scoped (migration 0018) only to be retained or re-read, deleted with the
   job's checkpoints (retention purge, job deletion) and whenever a new attempt of the job starts (its scratch is
-  recreated). `retain` copies one summary into the case's retained evidence with a SHA-256 over its canonical
-  JSON, the analyst and the reason; that copy alone outlives the job's temporary data.
+  recreated). `retain` copies one daily, monthly or window summary into the case's retained evidence with a
+  SHA-256 over its canonical JSON, the analyst and the reason; that copy alone outlives the job's temporary data.
+  Session summaries are built from records read live and are never retained (`SessionNotRetainable`): keeping
+  anything of those records goes through two-step excerpt preservation (D-015).
 - Subjects are the run's approved subjects only (`check_subjects`); nothing here can add one.
 """
 
@@ -38,6 +41,7 @@ from pydantic import NonNegativeInt, PositiveFloat, PositiveInt
 
 from argus.contracts import Contract, EventRef, Interval, NormalizedEvent, RunPlan, UtcDatetime
 from argus.db import now_utc, retention_expiry, ts
+from argus.inference.redact import OTHER, category
 from argus.inference.service import Limits
 
 from .model import SourceRead
@@ -348,6 +352,15 @@ def _markers(links: Iterable[WindowLink], extra: Iterable[Marker] = ()) -> tuple
     return tuple(Marker(source_id=s, reason=r) for s, r in sorted(found, key=lambda x: (x[0] or "", x[1])))
 
 
+def action_key(value: str | None) -> str | None:
+    """The categorical key an action value is counted under (`other` unless it is a plain vocabulary token)."""
+    return category(value)
+
+
+def _flag_key(feature: str, key: str | None) -> str | None:
+    return action_key(key) if feature == "action_rate" else key
+
+
 def _tallies(c: Counter) -> tuple[Tally, ...]:
     return tuple(Tally(key=k, count=n) for k, n in sorted(c.items(), key=lambda kv: (-kv[1], kv[0])))
 
@@ -357,12 +370,14 @@ def _flags(data: SubjectData, day: date) -> list[Flag]:
     for d in data.deviations_on(day):
         if (data.min_robust_z is not None and d.robust_z is not None
                 and abs(d.robust_z) >= data.min_robust_z):
-            out.append(Flag(kind="deviation", source_id=d.source_ids[0], day=day, feature=d.feature.value, key=d.key,
+            out.append(Flag(kind="deviation", source_id=d.source_ids[0], day=day, feature=d.feature.value,
+                            key=_flag_key(d.feature.value, d.key),
                             label=d.label.value, robust_z=d.robust_z, abs_change=d.abs_change))
     for cid, p in data.changes:
         if p.day == day:
             out.append(Flag(kind="change_point", ref=cid, source_id=p.source_id, day=day, feature=p.feature.value,
-                            key=p.key, label=p.classification_hint.value, abs_change=p.abs_change))
+                            key=_flag_key(p.feature.value, p.key), label=p.classification_hint.value,
+                            abs_change=p.abs_change))
     start = datetime.combine(day, time(), UTC)
     for c in data.candidates:
         if c.period.start < start + DAY and start < c.period.end:
@@ -394,7 +409,7 @@ def daily(job_id: str, plan: RunPlan, subject: str, data: SubjectData, period: I
             labels[dev.label.value] += 1
             if dev.numerator is not None and dev.key is not None:
                 if dev.feature.value == "action_rate":
-                    actions[dev.key] += dev.numerator
+                    actions[action_key(dev.key) or OTHER] += dev.numerator
                 elif dev.feature.value == "command_family_events":
                     families[dev.key] += dev.numerator
         out.append(_summary(job_id, plan, subject, "daily", day, data, avail, actions=_tallies(actions),
@@ -466,7 +481,7 @@ def sessions(job_id: str, plan: RunPlan, subject: str, events: Sequence[Normaliz
                                       windows_examined=sum(1 for w in links if w.source_id == s
                                                            and w.state == "examined"))
                           for s in sorted(plan.source_ids)),
-            actions=_tallies(Counter(e.action for e in g if e.action is not None)), windows=tuple(links),
+            actions=_tallies(Counter(k for e in g if (k := action_key(e.action)) is not None)), windows=tuple(links),
             unavailable=_markers(links, failed),
             event_refs=tuple(EventRef(source_id=e.source_id, source_event_id=e.source_event_id,
                                       raw_locator=e.raw_locator) for e in g),
@@ -502,6 +517,16 @@ def load(conn: sqlite3.Connection, job_id: str, sid: str) -> Summary | None:
     return Summary.model_validate_json(row[0]) if row else None
 
 
+class SessionNotRetainable(Exception):
+    """Session summaries come from records read live; they are not retained as evidence (D-015: record content is
+    kept only through two-step excerpt preservation)."""
+
+    code = "session_not_retainable"
+
+
+RETAINABLE: frozenset[str] = frozenset({"daily", "monthly", "window"})
+
+
 class RetainedSummary(Contract):
     """retained_evidence.ref_json of a retained summary: exactly the bytes its sha256 covers."""
 
@@ -530,7 +555,10 @@ def canonical(r: RetainedSummary) -> str:
 
 def retain(conn: sqlite3.Connection, case_id: str, s: Summary, user_id: str, reason: str,
            retention_days: int | None) -> RetainedView:
-    """Copy one summary into the case's retained evidence (idempotent per case and content)."""
+    """Copy one daily, monthly or window summary into the case's retained evidence (idempotent per case and
+    content). Session summaries raise SessionNotRetainable."""
+    if s.level not in RETAINABLE:
+        raise SessionNotRetainable(s.level)
     body = RetainedSummary(job_id=s.job_id, run_id=s.run_id, summary=s)
     text = canonical(body)
     digest = hashlib.sha256(text.encode()).hexdigest()

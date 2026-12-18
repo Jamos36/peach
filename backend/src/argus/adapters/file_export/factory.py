@@ -43,7 +43,9 @@ def from_source_config(cfg: SourceConfig, settings: Settings, *, run_id: str | N
     else:
         staged = open_in_place(original, run_id=run_id or DIRECT_RUN, source_id=cfg.id, bounds=d.bounds)
     try:
-        return FileExportAdapter(staged, d.format, d.mapping, d.bounds)
+        return FileExportAdapter(staged, d.format, d.mapping, d.bounds,
+                                 read_ahead_pages=settings.file_export_read_ahead_pages or 1,
+                                 aggregate_index_rows=settings.file_export_aggregate_index_rows)
     except BaseException:
         staged.cleanup()
         raise

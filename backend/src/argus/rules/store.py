@@ -1,8 +1,9 @@
 """Rules, immutable revisions and hash-bound approvals.
 
 Lifecycle of a revision: draft -> proposed (by an analyst) -> approved_for_shadow (by an approver who is not its
-author, naming the exact hash they reviewed). 15C adds approved_for_limited_rollout. A new revision of a rule
-supersedes every earlier one and revokes their approvals: any edit (threshold, prompt, model, anything in the
+author, naming the exact hash they reviewed). 15C adds a limited_rollout approval of such a revision
+(argus.rules.rollout; the revision state stays approved_for_shadow). A new revision of a rule supersedes every
+earlier one, revokes their approvals and ends the rule's activation: any edit (threshold, prompt, model, anything in the
 definition) needs a fresh approval. A model proposal stays a draft; an analyst adopts it as a new revision.
 """
 
@@ -121,6 +122,9 @@ def _insert_revision(conn: sqlite3.Connection, rule_id: str, defn: RuleDefinitio
                      "WHERE rule_id = ? AND revoked_at IS NULL", (now, rule_id))
         conn.execute("UPDATE rule_revisions SET state = 'superseded' WHERE rule_id = ? AND state <> 'superseded'",
                      (rule_id,))
+        # 15C: the edit also ends the rule's activation; created alerts stay, further creation stops.
+        conn.execute("UPDATE rule_activations SET state = 'deactivated', ended_at = ?, ended_by = ?, "
+                     "end_reason = 'superseded' WHERE rule_id = ? AND state <> 'deactivated'", (now, actor, rule_id))
     conn.execute("INSERT INTO rule_revisions (rule_id, revision, content_hash, definition_json, origin, state, "
                  "author, created_at) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)",
                  (rule_id, revision, content_hash(defn), defn.model_dump_json(), origin, actor, now))

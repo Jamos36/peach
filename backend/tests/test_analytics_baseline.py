@@ -172,6 +172,18 @@ def test_action_rate_is_zero_filled_and_zero_denominator_is_unavailable():
     assert (r.numerator, r.denominator, r.value) == (0, 3, 0.0)
 
 
+def test_action_rate_keys_are_categorical():
+    """D-019: action values carrying record text are counted under `other`; stored keys never hold that text."""
+    cred = "pass" + "word=pw-x9q7z"
+    a = run([{"day": 0, "events": 4}], actions=[{"day": 0, "action": "act-1", "n": 1},
+                                                {"day": 0, "action": f"act-2 {cred}", "n": 1},
+                                                {"day": 0, "action": "act-3 a b c d e", "n": 1}])
+    keys = {r.key for r in a.records() if r.feature == Feature.action_rate}
+    assert keys == {"act-1", "other"}
+    assert rec(a, 0, Feature.action_rate, "other").numerator == 2
+    assert "pw-x9q7z" not in str([r.model_dump_json() for r in a.records()])
+
+
 def test_aggregate_and_split_days_leave_detail_features_unavailable():
     rows = [{"day": 0, "events": 5, "by": "aggregate"},
             {"day": 1, "events": 2, "start_h": 0, "end_h": 12}, {"day": 1, "events": 3, "start_h": 12, "end_h": 24}]

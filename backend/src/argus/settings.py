@@ -73,12 +73,24 @@ class Settings(BaseSettings):
     # While either is unset pipeline jobs pause with code pipeline_limits_unset.
     pipeline_memory_bytes: PositiveInt | None = None
     pipeline_batch_rows: PositiveInt | None = None
+    # Performance tunables (19B, docs/perf/tuning.md). Unset keeps the untuned behavior; no production value is
+    # implied. Results (counts, evidence references, coverage) are identical whatever their values.
+    # Rows requested per source page (capped by the source's max_page_size); unset: pipeline_batch_rows.
+    pipeline_page_rows: PositiveInt | None = None
+    # file_export: pages served from one scan of the staged copy (memory: that many pages); unset: 1.
+    file_export_read_ahead_pages: PositiveInt | None = None
+    # file_export: most in-scope rows held in the per-run aggregate index (8 bytes each); unset: no index.
+    file_export_aggregate_index_rows: PositiveInt | None = None
 
     # Production publication of manual alerts (15A, Publication policy). Owner decision: stays False until the
     # deployment owner authorizes production publication. While False every alert is a local test-mode draft and
     # a request for production mode is refused (production_publication_disabled). Even when True, production
     # needs a non-test run and the analyst's explicit choice per alert. Automated (rule) publication is 15B/15C.
     alerts_production_enabled: bool = False
+    # Global ceiling on rule-originated alerts per UTC day across all activated rules (15C, P-007: no production
+    # default). While unset no rule alert is created: matches of activated revisions are counted as suppressed
+    # (global_ceiling_unset). Reaching it pauses every rule publisher until an approver resumes them.
+    alerts_rule_daily_ceiling: PositiveInt | None = None
 
     @field_validator("import_dir", "frontend_dist", "ca_bundle", mode="before")
     @classmethod

@@ -1,6 +1,6 @@
 // Rules and workflows (15D): lists, visual editors backed by the server's versioned and validated definitions,
 // revision history with hashes and approval states, replay with metrics, and model suggestions that always open as
-// testable drafts. Nothing here raises, approves or publishes an alert.
+// testable drafts, and the 15C limited rollout panel. Nothing here raises or publishes an alert.
 
 import { useCallback, useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
@@ -16,6 +16,7 @@ import { ConditionEditor, FieldIssues, invalidProps } from "./ConditionEditor";
 import {
   emptyRule, emptyWorkflow, fromDefinition, pathLabel, toDefinition, toWorkflowDefinition, type DraftRule,
 } from "./model";
+import { RolloutPanel } from "./RolloutPanel";
 import { WorkflowEditor } from "./WorkflowEditor";
 
 const STATE_LABEL: Record<string, string> = {
@@ -64,10 +65,12 @@ export function RulesPage() {
     }>
       <p className="muted fw-intro">
         Rules and workflows are versioned definitions. Every edit is a new revision with its own hash and needs a fresh
-        review by someone other than its author. Nothing on this page raises or publishes an alert.
+        review by someone other than its author. Rule alerts come only from activated revisions under limited rollout,
+        and only while production publication is authorized.
       </p>
       <SuggestBox />
       <Result load={lists} retry={retry}>{([r, w]) => <Lists rules={r} workflows={w} />}</Result>
+      <RolloutPanel />
     </Page>
   );
 }

@@ -1,8 +1,8 @@
 {
   "sources": {
-    "backend/uv.lock": "52600905667e7d0c47ef2ea7ddf60ed6ad9a57130f5d232a74912bb7bd760d4a",
+    "backend/uv.lock": "f432b46d7843670b4ef6e23a6fed21fc1762d2a58c990af83196ae7f93d387fe",
     "frontend/package-lock.json": "414f9f1ce2b0b92a7d100c6c0d032e3f9b0aa8399ce8cabdc2482f404d02e292",
-    "deploy/inventory/artifacts.toml": "2b9cb7dded0f4de302b9b03ab9380e1034d679d731f0cd786628f46da4b82d13",
+    "deploy/inventory/artifacts.toml": "af549fe7302367e3386562429f9eae3119c018e34abdc1d335fc3b691ee83292",
     "license_metadata": "backend/.venv/lib/python3.13/site-packages"
   },
   "target": {
@@ -11,17 +11,17 @@
     "also_check": "linux_aarch64"
   },
   "counts": {
-    "entries": 190,
-    "supplied": 142,
-    "direct": 26,
-    "transitive": 164,
-    "runtime": 46,
+    "entries": 185,
+    "supplied": 135,
+    "direct": 27,
+    "transitive": 158,
+    "runtime": 41,
     "optional_extra": 4,
-    "dev": 92,
-    "off_target": 48,
-    "missing_or_unverified": 12
+    "dev": 90,
+    "off_target": 50,
+    "missing_or_unverified": 7
   },
-  "runtime_wheel_bytes": 92505162,
+  "runtime_wheel_bytes": 90010107,
   "entries": [
     {
       "ecosystem": "python",
@@ -50,6 +50,7 @@
       "origin": "transitive",
       "pulled_in_by": [
         "fastapi",
+        "openai",
         "pydantic",
         "pydantic-ai-slim",
         "pydantic-settings"
@@ -72,6 +73,7 @@
       "pulled_in_by": [
         "fastapi",
         "httpx",
+        "openai",
         "pydantic-ai-slim"
       ],
       "license": "MIT",
@@ -90,8 +92,7 @@
       "scope": "runtime",
       "origin": "transitive",
       "pulled_in_by": [
-        "httpx",
-        "pydantic-ai-slim"
+        "httpx"
       ],
       "license": "Mozilla Public License 2.0 (MPL 2.0)",
       "hash": "sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f",
@@ -99,24 +100,6 @@
       "linux_aarch64_wheel": true,
       "size": 127913,
       "placement": "/opt/argus-supply/wheels/runtime/certifi-2026.11.20-py3-none-any.whl",
-      "missing": []
-    },
-    {
-      "ecosystem": "python",
-      "name": "charset-normalizer",
-      "version": "3.5.3",
-      "module": "core",
-      "scope": "runtime",
-      "origin": "transitive",
-      "pulled_in_by": [
-        "pydantic-ai-slim"
-      ],
-      "license": "MIT",
-      "hash": "sha256:656b9744bac4493561d28b56d7d646afd7a8471254ef7004d849aa8368020037",
-      "target": "linux_x86_64 cp313: charset_normalizer-3.5.3-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
-      "linux_aarch64_wheel": true,
-      "size": 256179,
-      "placement": "/opt/argus-supply/wheels/runtime/charset_normalizer-3.5.3-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
       "missing": []
     },
     {
@@ -229,6 +212,7 @@
       "origin": "transitive",
       "pulled_in_by": [
         "httpx",
+        "openai",
         "pydantic-ai-slim",
         "uvicorn"
       ],
@@ -266,6 +250,7 @@
       "scope": "runtime",
       "origin": "transitive",
       "pulled_in_by": [
+        "openai",
         "pydantic-ai-slim"
       ],
       "license": "BSD-3-Clause",
@@ -300,6 +285,7 @@
       "scope": "runtime",
       "origin": "transitive",
       "pulled_in_by": [
+        "openai",
         "pydantic-ai-slim"
       ],
       "license": "BSD-3-Clause",
@@ -335,6 +321,7 @@
       "pulled_in_by": [
         "fastapi",
         "httpx",
+        "openai",
         "pydantic-ai-slim"
       ],
       "license": "BSD-3-Clause",
@@ -371,7 +358,7 @@
       "scope": "runtime",
       "origin": "transitive",
       "pulled_in_by": [
-        "pydantic-ai-slim"
+        "openai"
       ],
       "license": "MIT",
       "hash": "sha256:509aab1b15f117ea350d908ed1c04d8907cb1a54e46a5668f0a03cc7aeec5570",
@@ -405,10 +392,8 @@
       "version": "3.72.0",
       "module": "inference (OpenAI-compatible internal routes)",
       "scope": "runtime",
-      "origin": "transitive",
-      "pulled_in_by": [
-        "pydantic-ai-slim"
-      ],
+      "origin": "direct",
+      "pulled_in_by": [],
       "license": "Apache-2.0",
       "hash": "sha256:81a0b6989d73d526a3ea44db9cb2567655c84d137f94019e4eafdc2361790c1b",
       "target": "linux_x86_64 cp313: openai-3.72.0-py3-none-any.whl",
@@ -514,15 +499,13 @@
       "scope": "optional extra: postgres",
       "origin": "direct",
       "pulled_in_by": [],
-      "license": "unknown — operator to verify",
+      "license": "LGPL-3.0-only",
       "hash": "sha256:a0c6910e905c0bf28ece8a5c6374ecacdb21c32938dc376090add4b59b433440",
       "target": "linux_x86_64 cp313: psycopg-3.3.10-py3-none-any.whl",
       "linux_aarch64_wheel": true,
       "size": 228268,
       "placement": "/opt/argus-supply/wheels/optional/psycopg-3.3.10-py3-none-any.whl",
-      "missing": [
-        "license not found in local metadata"
-      ]
+      "missing": []
     },
     {
       "ecosystem": "python",
@@ -534,15 +517,13 @@
       "pulled_in_by": [
         "psycopg"
       ],
-      "license": "unknown — operator to verify",
+      "license": "LGPL-3.0-only",
       "hash": "sha256:af0800674809826be11e4889307d910e8a668debbcf0fbbb5e27d815e2ad1595",
       "target": "linux_x86_64 cp313: psycopg_binary-3.3.10-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
       "linux_aarch64_wheel": true,
       "size": 3921090,
       "placement": "/opt/argus-supply/wheels/optional/psycopg_binary-3.3.10-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
-      "missing": [
-        "license not found in local metadata"
-      ]
+      "missing": []
     },
     {
       "ecosystem": "python",
@@ -553,6 +534,7 @@
       "origin": "direct",
       "pulled_in_by": [
         "fastapi",
+        "openai",
         "pydantic-ai-slim",
         "pydantic-settings"
       ],
@@ -589,6 +571,7 @@
       "origin": "transitive",
       "pulled_in_by": [
         "fastapi",
+        "openai",
         "pydantic",
         "pydantic-ai-slim",
         "pydantic-settings"
@@ -661,15 +644,13 @@
       "scope": "optional extra: mysql",
       "origin": "direct",
       "pulled_in_by": [],
-      "license": "unknown — operator to verify",
+      "license": "MIT",
       "hash": "sha256:e169bed906168fffd0088925f45b3df024c2775c6fd128da0df773d47c458840",
       "target": "linux_x86_64 cp313: pymysql-1.2.4-py3-none-any.whl",
       "linux_aarch64_wheel": true,
       "size": 46892,
       "placement": "/opt/argus-supply/wheels/optional/pymysql-1.2.4-py3-none-any.whl",
-      "missing": [
-        "license not found in local metadata"
-      ]
+      "missing": []
     },
     {
       "ecosystem": "python",
@@ -679,15 +660,13 @@
       "scope": "optional extra: mssql",
       "origin": "direct",
       "pulled_in_by": [],
-      "license": "unknown — operator to verify",
+      "license": "MIT-0",
       "hash": "sha256:04687c8179c7e583172b1315a32957d19d9df12e8197dccc9325002a9a19f813",
       "target": "linux_x86_64 cp313: pyodbc-5.5.0-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
       "linux_aarch64_wheel": true,
       "size": 426728,
       "placement": "/opt/argus-supply/wheels/optional/pyodbc-5.5.0-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
-      "missing": [
-        "license not found in local metadata"
-      ]
+      "missing": []
     },
     {
       "ecosystem": "python",
@@ -725,42 +704,6 @@
     },
     {
       "ecosystem": "python",
-      "name": "regex",
-      "version": "2026.12.10",
-      "module": "core",
-      "scope": "runtime",
-      "origin": "transitive",
-      "pulled_in_by": [
-        "pydantic-ai-slim"
-      ],
-      "license": "Apache-2.0 AND CNRI-Python",
-      "hash": "sha256:a8abbac4b1665dbdf20b8bce25e70aa75f4b2b9d6bb74b38e5a87811b12bb74a",
-      "target": "linux_x86_64 cp313: regex-2026.12.10-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
-      "linux_aarch64_wheel": true,
-      "size": 824555,
-      "placement": "/opt/argus-supply/wheels/runtime/regex-2026.12.10-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
-      "missing": []
-    },
-    {
-      "ecosystem": "python",
-      "name": "requests",
-      "version": "2.34.2",
-      "module": "core",
-      "scope": "runtime",
-      "origin": "transitive",
-      "pulled_in_by": [
-        "pydantic-ai-slim"
-      ],
-      "license": "Apache Software License",
-      "hash": "sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0",
-      "target": "linux_x86_64 cp313: requests-2.34.2-py3-none-any.whl",
-      "linux_aarch64_wheel": true,
-      "size": 73075,
-      "placement": "/opt/argus-supply/wheels/runtime/requests-2.34.2-py3-none-any.whl",
-      "missing": []
-    },
-    {
-      "ecosystem": "python",
       "name": "ruff",
       "version": "0.17.8",
       "module": "dev",
@@ -783,7 +726,7 @@
       "scope": "runtime",
       "origin": "transitive",
       "pulled_in_by": [
-        "pydantic-ai-slim"
+        "openai"
       ],
       "license": "MIT License / Apache Software License",
       "hash": "sha256:2f6da418d1f1e0fddd844478f41680e794e6051915791a034ff65e5f100525a2",
@@ -813,30 +756,13 @@
     },
     {
       "ecosystem": "python",
-      "name": "tiktoken",
-      "version": "0.14.0",
-      "module": "inference (token budgets)",
-      "scope": "runtime",
-      "origin": "transitive",
-      "pulled_in_by": [
-        "pydantic-ai-slim"
-      ],
-      "license": "MIT License (full text in METADATA License field)",
-      "hash": "sha256:26e60f6a956ee171ab728b37b8439905d7ea1db435c30f9822f291e9861c861d",
-      "target": "linux_x86_64 cp313: tiktoken-0.14.0-cp313-cp313-manylinux_2_28_x86_64.whl",
-      "linux_aarch64_wheel": true,
-      "size": 1203884,
-      "placement": "/opt/argus-supply/wheels/runtime/tiktoken-0.14.0-cp313-cp313-manylinux_2_28_x86_64.whl",
-      "missing": []
-    },
-    {
-      "ecosystem": "python",
       "name": "truststore",
       "version": "0.10.5",
       "module": "core",
       "scope": "runtime",
       "origin": "transitive",
       "pulled_in_by": [
+        "openai",
         "pydantic-ai-slim"
       ],
       "license": "MIT",
@@ -857,6 +783,7 @@
       "pulled_in_by": [
         "fastapi",
         "httpx",
+        "openai",
         "psycopg",
         "pydantic",
         "pydantic-ai-slim",
@@ -879,6 +806,7 @@
       "origin": "transitive",
       "pulled_in_by": [
         "fastapi",
+        "openai",
         "pydantic",
         "pydantic-ai-slim",
         "pydantic-settings"
@@ -905,24 +833,6 @@
       "linux_aarch64_wheel": true,
       "size": 348210,
       "placement": "not supplied"
-    },
-    {
-      "ecosystem": "python",
-      "name": "urllib3",
-      "version": "2.8.1",
-      "module": "core",
-      "scope": "runtime",
-      "origin": "transitive",
-      "pulled_in_by": [
-        "pydantic-ai-slim"
-      ],
-      "license": "MIT",
-      "hash": "sha256:12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435",
-      "target": "linux_x86_64 cp313: urllib3-2.8.1-py3-none-any.whl",
-      "linux_aarch64_wheel": true,
-      "size": 137362,
-      "placement": "/opt/argus-supply/wheels/runtime/urllib3-2.8.1-py3-none-any.whl",
-      "missing": []
     },
     {
       "ecosystem": "python",
@@ -1154,7 +1064,7 @@
       "pulled_in_by": [],
       "license": "MIT",
       "hash": "sha512-vvm+sVfYdnlvOS4dnwQcbb073UofKXT/zKkexXfOpo1JvYfLjQZypfQoKNLCmuft1+T4uvcNvmJKVAPox2gXbQ==",
-      "target": "os=linux cpu=arm64",
+      "target": "os=linux cpu=arm64 libc=glibc",
       "size": null,
       "placement": "not supplied"
     },
@@ -1168,7 +1078,7 @@
       "pulled_in_by": [],
       "license": "MIT",
       "hash": "sha512-JSgb8j4QgWrgy7jAahyXi9rzDO7NBWVcUsuQXm+D7EDMii26mmUzPgHdEHkHuSioRPMr294zYw6lE7biBM70wQ==",
-      "target": "os=linux cpu=arm64",
+      "target": "os=linux cpu=arm64 libc=musl",
       "size": null,
       "placement": "not supplied"
     },
@@ -1182,7 +1092,7 @@
       "pulled_in_by": [],
       "license": "MIT",
       "hash": "sha512-czYIoOm19bvWk25s7SANOyC7qVQsOXY53jB9qS2T78cR01JtuK4L0XITSatoc+/35HnigrKFIA/aIhzhm/TvTA==",
-      "target": "os=linux cpu=ppc64",
+      "target": "os=linux cpu=ppc64 libc=glibc",
       "size": null,
       "placement": "not supplied"
     },
@@ -1196,7 +1106,7 @@
       "pulled_in_by": [],
       "license": "MIT",
       "hash": "sha512-RIlcvgIY44YYm+BpfnMjA8q99+5mXB+ZCmD51hQgva4Hvly1sGxsMEvfYdW+dVlxlvw2xkW7u2LrxSK1MP/ofA==",
-      "target": "os=linux cpu=s390x",
+      "target": "os=linux cpu=s390x libc=glibc",
       "size": null,
       "placement": "not supplied"
     },
@@ -1210,7 +1120,7 @@
       "pulled_in_by": [],
       "license": "MIT",
       "hash": "sha512-yzBS3zezW2JNz2r7yaMNafe5A6bJ+Tno/ZaKPsNDF6Kocor7Km+Hom+OBOw00FwtwfFT7d0uIlT+7S8yT+D45Q==",
-      "target": "os=linux cpu=x64",
+      "target": "os=linux cpu=x64 libc=glibc",
       "size": null,
       "placement": "/opt/argus-supply/npm/rolldown-binding-linux-x64-gnu-1.5.1.tgz",
       "missing": []
@@ -1220,15 +1130,14 @@
       "name": "@rolldown/binding-linux-x64-musl",
       "version": "1.5.1",
       "module": "frontend (build stage, not in runtime image)",
-      "scope": "dev — build only",
+      "scope": "not needed on linux target",
       "origin": "transitive",
       "pulled_in_by": [],
       "license": "MIT",
       "hash": "sha512-kdjVQjMca17YQINBABfgA8VTjD+T99DEtIqvRfb7RSOuzNu1L0X7SqPJ05uAVkMX9U3TddfWB4dGiBhNwZo1jg==",
-      "target": "os=linux cpu=x64",
+      "target": "os=linux cpu=x64 libc=musl",
       "size": null,
-      "placement": "/opt/argus-supply/npm/rolldown-binding-linux-x64-musl-1.5.1.tgz",
-      "missing": []
+      "placement": "not supplied"
     },
     {
       "ecosystem": "npm",
@@ -2290,7 +2199,7 @@
       "pulled_in_by": [],
       "license": "MPL-2.0",
       "hash": "sha512-j2v/itmy4HlNxlc6voKXYgBqNi0Ng2LShg4z7GufpEgs05P+2suBVyi9I6YHq5uoVFx9ETin3eCEhLVyXGQnKg==",
-      "target": "os=linux cpu=arm64",
+      "target": "os=linux cpu=arm64 libc=glibc",
       "size": null,
       "placement": "not supplied"
     },
@@ -2304,7 +2213,7 @@
       "pulled_in_by": [],
       "license": "MPL-2.0",
       "hash": "sha512-yiO5ROMuYQgXbC60yjZU5CYSFZGKXL0HFATXt9mHJn1+zW55oCtMI9NfcVhYLMFDL7gV7oBPon/EmMMGg2OvtQ==",
-      "target": "os=linux cpu=arm64",
+      "target": "os=linux cpu=arm64 libc=musl",
       "size": null,
       "placement": "not supplied"
     },
@@ -2318,7 +2227,7 @@
       "pulled_in_by": [],
       "license": "MPL-2.0",
       "hash": "sha512-ar+Ju7LmcN0Jo4FpL4hpFybwNG9/3A/Br5KW2n2jyODg3MEZXaDYADdemoNS+BDNfMgKvylJLj4S5tyRActuAg==",
-      "target": "os=linux cpu=x64",
+      "target": "os=linux cpu=x64 libc=glibc",
       "size": null,
       "placement": "/opt/argus-supply/npm/lightningcss-linux-x64-gnu-1.33.0.tgz",
       "missing": []
@@ -2328,15 +2237,14 @@
       "name": "lightningcss-linux-x64-musl",
       "version": "1.33.0",
       "module": "frontend (build stage, not in runtime image)",
-      "scope": "dev — build only",
+      "scope": "not needed on linux target",
       "origin": "transitive",
       "pulled_in_by": [],
       "license": "MPL-2.0",
       "hash": "sha512-RYiYbkokw0trfKqqzfF55lginwEPrD3OJDfTuJzFs1MK6iFnDenaz1fqLLtX4ITG3OktJQXOeTaw1awrBAlZPw==",
-      "target": "os=linux cpu=x64",
+      "target": "os=linux cpu=x64 libc=musl",
       "size": null,
-      "placement": "/opt/argus-supply/npm/lightningcss-linux-x64-musl-1.33.0.tgz",
-      "missing": []
+      "placement": "not supplied"
     },
     {
       "ecosystem": "npm",
@@ -2992,7 +2900,7 @@
       "target": "linux/amd64 (linux/arm64 if the target host is ARM)",
       "placement": "/opt/argus-supply/images/python-3.13-slim-trixie.tar (docker load -i)",
       "status": "operator to supply",
-      "notes": "Image digest (sha256:...) to be recorded by the operator from the supplied tarball. Target host architecture is an open site decision.",
+      "notes": "Record the tarball sha256 and size, and the image ID after docker load. Target host architecture is an open site decision.",
       "missing": [
         "status: operator to supply",
         "no sha256/digest recorded",
@@ -3010,7 +2918,7 @@
       "target": "linux/amd64 (linux/arm64 if the build host is ARM)",
       "placement": "/opt/argus-supply/images/node-24-slim.tar (docker load -i)",
       "status": "operator to supply",
-      "notes": "Build stage only. Digest to be recorded by the operator.",
+      "notes": "Build stage only. Record the tarball sha256 and size, and the image ID after docker load.",
       "missing": [
         "status: operator to supply",
         "no sha256/digest recorded",
@@ -3047,24 +2955,6 @@
       "placement": "/opt/argus-supply/frameworks/atlas/",
       "status": "operator to supply",
       "notes": "Record the ATLAS data version and the license shipped with the supplied copy.",
-      "missing": [
-        "status: operator to supply",
-        "no sha256/digest recorded",
-        "no size recorded",
-        "license not recorded"
-      ]
-    },
-    {
-      "kind": "optional model data",
-      "name": "tiktoken encoding files (e.g. o200k_base, cl100k_base)",
-      "module": "inference (token counting via tiktoken)",
-      "license": "",
-      "sha256": "",
-      "size": "",
-      "target": "any",
-      "placement": "/opt/argus-supply/models/tiktoken/ (mounted, TIKTOKEN_CACHE_DIR)",
-      "status": "operator to supply",
-      "notes": "tiktoken downloads encodings from the internet on first use; air-gapped hosts need them pre-placed if token counting is used. Confirm in 11A/13B whether ARGUS calls it.",
       "missing": [
         "status: operator to supply",
         "no sha256/digest recorded",

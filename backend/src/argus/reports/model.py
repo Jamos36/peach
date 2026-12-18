@@ -129,6 +129,32 @@ class PolicyBlock(Contract):
     policy_recorded: bool | None = None
 
 
+class OmittedPeriodBlock(Contract):
+    """09C: a period a source (or, with source_id None, every source of the run) did not examine for some subjects."""
+
+    source_id: str | None = None
+    start: UtcDatetime
+    end: UtcDatetime
+    cause: str
+    subjects: int
+
+
+class ReconciliationBlock(Contract):
+    """09C reconciliation summary of a run, shown before sign-off (argus.evaluation.reconcile). Counts only."""
+
+    state: Literal["available", "expired", "unavailable"]
+    reason: str | None = None
+    subject_days: int | None = None
+    omitted_subject_days: int | None = None  # None: unknown (expired or unavailable)
+    complete_gap_subject_days: int | None = None
+    omitted_periods: tuple[OmittedPeriodBlock, ...] = ()
+    unresolved_state: str | None = None  # not_applicable / available / unknown
+    unresolved_identities: int | None = None
+    unresolved_by_reason: tuple[ExclusionCount, ...] = ()
+    differences_by_cause: tuple[ExclusionCount, ...] = ()  # aggregate counts against detailed scans in this run
+    needs_acknowledgement: bool = True
+
+
 class RunBlock(Contract):
     job_id: str
     run_id: str
@@ -147,6 +173,7 @@ class RunBlock(Contract):
     coverage_state: Literal["available", "expired"]
     coverage: tuple[SourceCoverage, ...] = ()
     policy: PolicyBlock
+    reconciliation: ReconciliationBlock | None = None  # 09C; None in reports built before it existed
 
 
 class RefBlock(Contract):
@@ -276,6 +303,7 @@ class SignOff(Contract):
     signed_at: UtcDatetime
     statement: str
     version: int
+    reconciliation_acknowledged: bool = False  # 09C: the reviewer acknowledged omitted periods and identities
 
 
 class SourceTotals(Contract):

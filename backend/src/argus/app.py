@@ -30,8 +30,10 @@ from argus.api import (
     graph_routes,
     install_error_handlers,
     investigations,
+    reconciliation_routes,
     refresh_routes,
     reports_routes,
+    rollout_routes,
     routes,
     rules_routes,
     run_control,
@@ -119,7 +121,8 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
 
     binder = make_binder(settings, app.state.db,
                          factory=lambda *a, **kw: app.state.adapter_factory(*a, **kw), directory=directory)
-    app.state.runners = build_runners(settings, app.state.db, binder, directory=directory)
+    app.state.runners = build_runners(settings, app.state.db, binder, directory=directory,
+                                      publisher=lambda: app.state.alert_publisher)
     # 08A discovery site configuration (approved file, no defaults); None reports config_unset.
     app.state.discovery_config = load_discovery_config(settings)
     # 09A correlation site configuration (approved file, no defaults); None reports config_unset.
@@ -141,7 +144,8 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
         if (_is_api(path) and path not in _UNCONFIGURED_OPEN and not path.startswith(_SETUP_PREFIX)
                 and not await run_in_threadpool(configured)):
             envelope = ErrorEnvelope(code="setup_required", message="create the first local admin via setup")
-            return JSONResponse(envelope.model_dump(mode="json"), status_code=503)
+            return JSONResponse(envelope.model_dump(mode="json"), status_code=503,
+                                headers={"Cache-Control": "no-store"})
         response = await call_next(request)
         if _is_api(path):  # 02C: API answers (event pages included) are never kept in the browser's HTTP cache
             response.headers["Cache-Control"] = "no-store"
@@ -154,8 +158,9 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
                    alerts_routes,
                    commands_routes, aigov_routes, aigov_history_routes, summaries_routes, annotations_routes,
                    frameworks_routes, frameworks_matrix_routes, cases_routes, challenge_routes, rules_routes,
+                   rollout_routes,
                    refresh_routes, workspace_routes,
-                   reports_routes, assistant_routes, conversation_routes, perf_routes):
+                   reports_routes, assistant_routes, conversation_routes, perf_routes, reconciliation_routes):
         app.include_router(module.router)
     dist = settings.frontend_dist
     if dist is not None and (Path(dist) / "index.html").is_file():

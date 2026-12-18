@@ -337,7 +337,9 @@ def test_alerts_module_is_available_when_enabled(env):
 
 
 def test_only_the_analyst_route_writes_alerts():
-    """Publication policy: no discovery, worker, job or background-review path creates an alert or publishes."""
+    """Publication policy: no discovery, job or background-review path creates an alert or publishes. The only
+    other creation path is the 15C rollout of an activated rule revision (argus.alerts.rollout), wired into the
+    job runners after shadow evaluation."""
     src = Path(argus.__file__).parent
     writers, importers = [], []
     for p in src.rglob("*.py"):
@@ -351,7 +353,10 @@ def test_only_the_analyst_route_writes_alerts():
                 "from argus import alerts" in text):
             importers.append(p.relative_to(src).as_posix())
     assert writers == ["alerts/store.py"]
-    assert sorted(importers) == ["api/alerts_routes.py", "app.py"]
+    assert sorted(importers) == ["api/alerts_routes.py", "app.py", "jobs/runners.py"]
     create_calls = [p.relative_to(src).as_posix() for p in src.rglob("*.py")
                     if "create_manual(" in p.read_text() and p.name != "store.py"]
     assert create_calls == ["api/alerts_routes.py"]
+    rule_calls = [p.relative_to(src).as_posix() for p in src.rglob("*.py")
+                  if "create_rule_alert(" in p.read_text() and p.name != "store.py"]
+    assert rule_calls == ["alerts/rollout.py"]

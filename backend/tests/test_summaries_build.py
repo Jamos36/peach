@@ -129,6 +129,29 @@ def test_sessions_split_by_gap_with_event_references():
     assert [(w.source_id, w.start) for w in first.windows] == [("src-1", at(0)), ("src-2", at(0))]
 
 
+def test_action_keys_are_categorical_only():
+    """20C-D2: actions carrying record text (credentials, identifiers, free text) count as `other`."""
+    cred = "pass" + "word=pw-x9q7z"
+    events = [event("src-1", 0, 1), event("src-1", 1, 2, f"act-2 {cred}"), event("src-1", 2, 3, "act-3 a b c d e")]
+    reads = (SourceRead(source_id="src-1", state="complete", rows=3), SourceRead(source_id="src-2", state="complete",
+                                                                                 rows=0))
+    (s,) = sm.sessions("job-1", PLAN, "subj-a", events, reads, data(FULL), ALL, gap_seconds=600)
+    assert [(t.key, t.count) for t in s.actions] == [("other", 2), ("act-1", 1)]
+    d = data(FULL, [dev(0, key=f"act-2 {cred}", z=9.0), dev(0)])
+    d.min_robust_z = 3.0
+    day = sm.daily("job-1", PLAN, "subj-a", d, PLAN.interval, ALL)[0]
+    assert [(t.key, t.count) for t in day.actions] == [("act-1", 2), ("other", 2)]
+    assert [f.key for f in day.flags if f.kind == "deviation"] == ["other"]
+    assert "pw-x9q7z" not in s.model_dump_json() + day.model_dump_json()
+
+
+def test_session_summaries_are_not_retained():
+    reads = (SourceRead(source_id="src-1", state="complete", rows=1),)
+    (s,) = sm.sessions("job-1", PLAN, "subj-a", [event("src-1", 0, 1)], reads, data(FULL), ALL, gap_seconds=60)
+    with pytest.raises(sm.SessionNotRetainable):
+        sm.retain(None, "case-1", s, "user-a", "reason-1", None)
+
+
 def test_session_with_a_failed_source_read_is_incomplete_and_marked():
     reads = (SourceRead(source_id="src-1", state="complete", rows=1),
              SourceRead(source_id="src-2", state="unavailable", reason="FileNotFoundError"))

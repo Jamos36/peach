@@ -23,7 +23,8 @@ are the measured size of the normalized results received (adapters do not report
 durably (`source<i>_queries`, `source<i>_transfer_bytes`, i = index in plan.source_ids). A call is refused
 once a budget is spent, and a detailed window whose measured aggregate count needs more pages than the
 queries left is not started. Exhaustion stops that source only; the run ends `partial` and its note lists
-the remaining windows. Nothing stops silently.
+the remaining windows. Nothing stops silently. Each window or gap left by a budget, and each failed detailed
+window, is also recorded per window (`ctx.record_window_gap`, table window_gaps) for reconciliation (09C).
 
 Retention (04D): before planning, one optional `retention_floor` call (budgeted like any source call; see
 runner.SupportsRetentionFloor) bounds the source's history. Gap parts before the floor become `retention`
@@ -258,6 +259,7 @@ class _Source:
     incomplete: int = 0
     _more_pages: bool = True
     quota_bytes: int | None = None  # per-job scratch quota (caps DuckDB temp files)
+    page_rows: int | None = None  # rows requested per page (19B); None: batch_rows
     floor: datetime | None = None  # retention floor reported by the source (04D)
 
     def __post_init__(self) -> None:
@@ -267,6 +269,11 @@ class _Source:
         self.q_name, self.b_name = f"source{self.index}_queries", f"source{self.index}_transfer_bytes"
 
     # --- budget, throttle and calls ---------------------------------------------------------------------
+
+    def _page_rows(self) -> int:
+        """Rows per page fetch: the requested page size capped by the source's maximum."""
+        rows = self.page_rows or self.batch_rows
+        return min(rows, self.caps.max_page_size or rows)
 
     def _left(self) -> int | None:
         cap = self.ctx.plan.budgets.max_queries_per_source
@@ -340,7 +347,7 @@ class _Source:
                 self.exhausted = e.budget
         for i, gap in enumerate(gaps):
             if self.exhausted:
-                self.remaining += [_fmt(g.start, g.end) for g in gaps[i:]]
+                self._left_by_budget(gaps[i:])
                 return
             if self.floor is not None and gap.start < self.floor:
                 cut = min(gap.end, self.floor)
@@ -353,10 +360,9 @@ class _Source:
                 self.planned += self._plan(gap)
             except SourceBudgetExhausted as e:
                 self.exhausted = e.budget
-                self.remaining += [_fmt(g.start, g.end) for g in gaps[i:]]
+                self._left_by_budget(gaps[i:])
                 return
-        page_rows = min(self.batch_rows, self.caps.max_page_size or self.batch_rows)
-        self.plan_estimate = estimate(self.source_id, self.planned, page_rows, self.snap is not None)
+        self.plan_estimate = estimate(self.source_id, self.planned, self._page_rows(), self.snap is not None)
         self.ctx.log("pipeline.plan_estimate", count=self.plan_estimate.rows, windows=len(self.planned))
 
     def _verify(self) -> None:
@@ -414,7 +420,15 @@ class _Source:
             except SourceBudgetExhausted as e:
                 self.exhausted = e.budget
                 left_over.append(pw)
+        for p in left_over:
+            self.ctx.record_window_gap(p.window, "budget", self.exhausted)
         self.remaining = [_fmt(p.window.start, p.window.end) for p in left_over] + self.remaining
+
+    def _left_by_budget(self, gaps: list[Interval]) -> None:
+        """Unplanned gaps left by an exhausted budget: listed in the note and recorded for reconciliation."""
+        self.remaining += [_fmt(g.start, g.end) for g in gaps]
+        for g in gaps:
+            self.ctx.record_window_gap(Window(self.source_id, g.start, g.end), "budget", self.exhausted)
 
     def _execute(self, n: int, pw: PlannedWindow) -> None:
         w, b = pw.window, self.binding
@@ -425,8 +439,7 @@ class _Source:
             return
         changed = any(_overlaps(w, c) for c in self.changed)
         if pw.method == DETAILED and pw.expected_rows is not None and (left := self._left()) is not None:
-            page_rows = min(self.batch_rows, self.caps.max_page_size or self.batch_rows)
-            need = max(1, math.ceil(pw.expected_rows / page_rows)) + int(self.snap is not None and
+            need = max(1, math.ceil(pw.expected_rows / self._page_rows())) + int(self.snap is not None and
                                                                          not pw.marker_taken)
             if need > left:
                 raise SourceBudgetExhausted(self.source_id, "queries")
@@ -457,11 +470,13 @@ class _Source:
         hooks = PageHooks(before_page=self._before_page, after_page=self._after_page,
                           on_error=lambda e: is_backoff(e) and self.throttle.signal())
         scan = scan_window(self.ctx, b, w, f"s{self.index}w{n}", self.batch_rows, self.memory_bytes, budget,
-                           hooks, snapshot=label, plan_reason=pw.reason, quota_bytes=self.quota_bytes)
+                           hooks, snapshot=label, plan_reason=pw.reason, quota_bytes=self.quota_bytes,
+                           page_rows=self.page_rows)
         write_window(self.ctx, w, scan.subject_days, scan.action_days, scan.process_days)
         self.ctx.record_source_contact(self.source_id, scan.error_code if scan.failed else None)
         if scan.failed:
             self.failed += 1
+            self.ctx.record_window_gap(w, "failed", scan.error_code)
             return
         self.incomplete += scan.gaps
         self.ctx.commit_window(w, {**scan.meta, **flags}, cursor, subject_coverage(scan.subject_days))
@@ -521,7 +536,7 @@ def run(ctx: JobContext, settings: Settings, binder: Binder = unbound, *,
     for i, src in enumerate(ctx.plan.source_ids):
         binding = bind(ctx, binder, src)
         s = _Source(ctx, i, src, binding, Throttle(binding.throttle, clock, sleep), batch_rows, memory_bytes,
-                    quota_bytes=settings.scratch_quota_bytes)
+                    quota_bytes=settings.scratch_quota_bytes, page_rows=settings.pipeline_page_rows)
         s.prepare()
         sources.append(s)
     if not any(s.exhausted for s in sources):  # every window is planned: the total is measured

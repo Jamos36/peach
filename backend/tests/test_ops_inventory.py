@@ -174,6 +174,9 @@ def test_npm_lock_replaces_placeholder(repo: Path) -> None:
             "node_modules/npm-alpha": {"version": "1.0.0", "integrity": "sha512-xyz", "license": "MIT"},
             "node_modules/npm-beta": {"version": "2.0.0", "dev": True},
             "node_modules/@scope/npm-mac": {"version": "3.0.0", "os": ["darwin"], "integrity": "sha512-q"},
+            "node_modules/npm-musl": {"version": "4.0.0", "os": ["linux"], "cpu": ["x64"], "libc": ["musl"]},
+            "node_modules/npm-gnu": {"version": "4.0.0", "os": ["linux"], "cpu": ["x64"], "libc": ["glibc"],
+                                     "integrity": "sha512-g"},
         },
     }))
     inv = gen.main(["--root", str(repo)])
@@ -182,4 +185,6 @@ def test_npm_lock_replaces_placeholder(repo: Path) -> None:
     assert e["npm-alpha"]["placement"] == "/supply/npm/npm-alpha-1.0.0.tgz"
     assert e["npm-beta"]["origin"] == "transitive" and len(e["npm-beta"]["missing"]) == 2
     assert e["@scope/npm-mac"]["scope"] == gen.OFF_TARGET
+    assert e["npm-musl"]["scope"] == gen.OFF_TARGET  # build stage is Debian (glibc); npm never installs it
+    assert e["npm-gnu"]["scope"] != gen.OFF_TARGET and e["npm-gnu"]["target"].endswith("libc=glibc")
     assert all(a["name"] != "npm placeholder" for a in inv["artifacts"])

@@ -2,6 +2,8 @@
 # Read by generate_inventory.py together with backend/uv.lock and frontend/package-lock.json.
 # Rules: never invent a hash, digest, size or license. Leave "" until the operator records the
 # value from the supplied copy; empty values are reported under "Missing or unverified artifacts".
+# `sha256` is the sha256 of the supplied file itself (e.g. the image tarball, `sha256sum x.tar`), which
+# deploy/supply/verify_supply.py checks; record a Docker image ID or repo digest in `notes`.
 
 # Placement roots on the build/target host (see docs/ops/supply_directory_map.md).
 [placement]
@@ -24,7 +26,6 @@ pydantic = "core (contracts)"
 pydantic-settings = "core (settings)"
 pydantic-ai-slim = "inference, discovery, assistant"
 openai = "inference (OpenAI-compatible internal routes)"
-tiktoken = "inference (token budgets)"
 polars = "pipeline, analytics"
 polars-runtime-32 = "pipeline, analytics"
 duckdb = "pipeline, analytics (job scratch)"
@@ -47,7 +48,7 @@ size = ""
 target = "linux/amd64 (linux/arm64 if the target host is ARM)"
 placement = "/opt/argus-supply/images/python-3.13-slim-trixie.tar (docker load -i)"
 status = "operator to supply"
-notes = "Image digest (sha256:...) to be recorded by the operator from the supplied tarball. Target host architecture is an open site decision."
+notes = "Record the tarball sha256 and size, and the image ID after docker load. Target host architecture is an open site decision."
 
 [[artifact]]
 kind = "base image"
@@ -59,7 +60,7 @@ size = ""
 target = "linux/amd64 (linux/arm64 if the build host is ARM)"
 placement = "/opt/argus-supply/images/node-24-slim.tar (docker load -i)"
 status = "operator to supply"
-notes = "Build stage only. Digest to be recorded by the operator."
+notes = "Build stage only. Record the tarball sha256 and size, and the image ID after docker load."
 
 [[artifact]]
 kind = "framework snapshot"
@@ -84,18 +85,6 @@ target = "any"
 placement = "/opt/argus-supply/frameworks/atlas/"
 status = "operator to supply"
 notes = "Record the ATLAS data version and the license shipped with the supplied copy."
-
-[[artifact]]
-kind = "optional model data"
-name = "tiktoken encoding files (e.g. o200k_base, cl100k_base)"
-module = "inference (token counting via tiktoken)"
-license = ""
-sha256 = ""
-size = ""
-target = "any"
-placement = "/opt/argus-supply/models/tiktoken/ (mounted, TIKTOKEN_CACHE_DIR)"
-status = "operator to supply"
-notes = "tiktoken downloads encodings from the internet on first use; air-gapped hosts need them pre-placed if token counting is used. Confirm in 11A/13B whether ARGUS calls it."
 
 [[artifact]]
 kind = "optional model"

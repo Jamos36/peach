@@ -316,5 +316,71 @@
   "status": "review",
   "note": "Relationships tab (gated on graph module): hand-rolled SVG radial layout, expandable neighbourhoods with separate truncation counts, 404/403/424/config_unset/expired handled without data, common resources with fixed 'shared infrastructure - not evidence of collaboration' label, client-side path view over loaded graph, edge detail with evidence drawer, synchronized timeline window and time filter, equivalent node/edge tables (tables-only toggle); GPU rendering not needed at current caps (frontend/README.md). Also 12C approver panel for AI exceptions. Gated by 14A/12B.",
   "evidence": "frontend graph.test.tsx (12), aigov-approver.test.tsx (3); 202 frontend tests"
+ },
+ "15D": {
+  "owner": "Watchman",
+  "status": "review",
+  "note": "Rule editor (catalog, condition tree, inline path-level validation), workflow DAG definitions from fixed step registry bound to one approved scope (cycles, missing rules/sources/modules, scope expansion rejected; approval like rules), replay metrics (matches, would-be alerts, duplicates, cooldowns, expected daily load, analyst time measured/configured/unknown), NL suggestions saved as testable drafts only; /rules page. Workflows are definitions only (nothing executes or publishes). Gated by 15B/16A.",
+  "evidence": "backend/tests/test_rules_editor.py (14); frontend rules.test.tsx (9)"
+ },
+ "17C": {
+  "owner": "Lumen",
+  "status": "review",
+  "note": "Renderer registry with availability probes; JSON (schema-versioned), XLSX (inert text cells, formula-guarded, split long cells), DOCX (paragraphs), PDF (text-only, Latin-1) via stdlib (D-017); deterministic bytes; briefings for every format; sign-off hashes all enabled formats incl. briefings; reconciliation of case id/dates/counts and redaction across formats; UI shows only available formats. Not opened in real office software (tests only). Gated by 17B.",
+  "evidence": "backend/tests/test_reports_formats.py (9), test_reports_api.py (+3); frontend reports.test.tsx (+3)"
+ },
+ "19A": {
+  "owner": "Tachyon",
+  "status": "site_pending",
+  "note": "Per-attempt measurement (stage timings with exact/sampled p50/p95, rows, bytes, queries, tokens, model requests, scratch/frame-buffer/spill peaks, sampled RSS + labeled process-wide ru_maxrss), /performance run report (limits set/unset vs actuals measured/not measured, checkpoint and remaining scope), /performance/compare (deltas only where both measured). Site: short vs five-year windows on real sources, 22A capacity template.",
+  "evidence": "backend/tests/test_perf_recorder.py, test_perf_report.py (20); docs/perf/measurement.md"
+ },
+ "09C": {
+  "owner": "Rill",
+  "status": "site_pending",
+  "note": "Per-run reconciliation (examined vs omitted per source x subject x day with causes budget/source_failure/unauthorized/missing_fields/attribution/timezone_boundary/truncation/retention/run_stopped/pending/unknown, complete gaps, overlaps, budgets, unresolved identities, aggregate vs detailed in-run differences) and two-run compare over identical scope (refused otherwise); window_gaps records; report sign-off requires acknowledging omitted periods and unresolved identities. Limits: file export rejections are file-wide; split days snapshot unknown. Site: 6-step procedure in docs/validation/reconciliation.md.",
+  "evidence": "backend/tests/test_evaluation_reconcile.py (8); frontend reports.test.tsx"
+ },
+ "18A": {
+  "owner": "Verity",
+  "status": "site_pending",
+  "note": "Pilot harness CLI (python -m argus.evaluation.pilot) against a running deployment: record header, baseline/small list/30-person seeded sample via 05B (underfill explicit), test-mode launches, native-count reconciliation (unexamined days separate), 09C omitted periods/unresolved identities, 19A limits vs actuals, cleanup inspection (scratch, logs/DB marker and pattern scans, browser storage dump vs 02C allowlist, mounts); records counts only, written outside any git tree; no model routes, write allowlist. Not executed: no real sources. Procedure: docs/validation/pilot_procedure.md.",
+  "evidence": "backend/tests/test_evaluation_pilot.py"
+ },
+ "18B": {
+  "owner": "Verity",
+  "status": "site_pending",
+  "note": "Replay evaluation CLI (python -m argus.evaluation.replay_eval): frozen revision hash checks, test-mode replay per adjudicated case + shadow results, alert bursts, analyst burden (measured/configured/unknown), day-level evidence accuracy and temporal precision (unknown without labels), refuses when production publication on, verifies no alerts/cases created, labels never sent anywhere. Gated by 18A/15B/09A. Site: adjudicated cases and frozen revisions.",
+  "evidence": "backend/tests/test_evaluation_replay.py"
+ },
+ "18C": {
+  "owner": "Gauss",
+  "status": "site_pending",
+  "note": "compare_configs CLI: collect (per approved configuration, read-only, statistics-only candidates, config/rule hash verification, usage, 09C coverage) and offline compare with leakage refusal (held-out after tuning or unseen families only), precision at review budget, missed cases, review minutes measured/configured/unknown, tokens (lower bound flagged), coverage, label counts, selection bias, unseen-family discovery or not_evaluable, paired and unpaired metrics, 'sample only' statement; records outside repo. Gated by 18B/08C/09C.",
+  "evidence": "backend/tests/test_evaluation_compare.py (17); docs/validation/config_comparison.md"
+ },
+ "19B": {
+  "owner": "Tachyon",
+  "status": "review",
+  "note": "Tunables (no production defaults): file_export read-ahead pages and aggregate index (fewer full re-reads: 12->8 survey, 24->16 exhaustive on tiny fixtures, not representative), pipeline_page_rows separate from batch size, vectorized invalid-row accounting; equivalence proven against the old paging code and via 09C compare on untuned vs tuned runs. Dependency review: all deps used; dropped tiktoken chain (D-018, applied by lead with lock/requirements/inventory refresh). No native extensions. Gated by 19A/09C. Site: measured tuning on real sources.",
+  "evidence": "backend/tests/test_perf_tuning.py (39); docs/perf/tuning.md"
+ },
+ "20C": {
+  "owner": "Sentinel",
+  "status": "review",
+  "note": "Release-gating isolation suite (scope matrix generated from routes incl. cross-case ids in bodies/queries with no adapter reads; prompt-injection through every model path with fixed tools and delimited untrusted sections; zero network I/O without approved routes; no-store and storage allowlist; marker scan of DB/logs/scratch after full flows; analyst isolation; audit minimization; memory tooling). Defects found and fixed: D1 mapping raw values (Delphi), D2 session summaries raw values + retention bypass (Delphi), D3 setup no-store (lead); D-019 recorded. LIVE_ONLY now empty. Gated by 20A/16B/17A.",
+  "evidence": "backend/tests/contract/test_isolation_release_gate.py; docs/validation/isolation_release_gate.md"
+ },
+ "15C": {
+  "owner": "Keel",
+  "status": "review",
+  "note": "Rollout approvals with evidence (D-020), activations with per-rule and global daily ceilings, automatic pause with one operational warning per pause event, per-rule and global pause, rollback reinstating prior approvals, suppressed counters by reason (no backlog), rule alerts only through alerts/rollout.py with output refs; DB trigger enforces production/activation/pause/ceiling; RolloutPanel UI. Production remains off until owner authorization. Gated by 15B/18B.",
+  "evidence": "backend/tests/test_alerts_rollout.py (18); frontend rules.test.tsx (+2)"
+ },
+ "20B": {
+  "owner": "Forge",
+  "status": "site_pending",
+  "note": "verify_supply.py (hash+size per artifact, missing/mismatch/unrecorded), backup.py (online SQLite backup + findings + config, manifest, never secrets/cursor key/setup token), restore.py (verify first, refuse while running or newer schema without confirmation, keep replaced state aside), schema_check.py; inventory refresh (musl-only npm marked off-target), lock/requirements drift checks. Host-level rehearsal: offline pip/npm install, previous version a54183f seeded via API, backup, upgrade 28->30 with finding preserved, incompatible detection, restore and rollback with finding present. Lead added SchemaTooNew startup guard. Site: docker build --network none, save/load, compose upgrade, uid ownership, Windows.",
+  "evidence": "backend/tests/test_ops_backup.py, test_ops_supply.py, test_db_state.py (schema guard); docs/ops/upgrade_rollback.md"
  }
 }

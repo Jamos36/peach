@@ -4,11 +4,13 @@
     propose(conn, actor, rule_id, rev.revision)                     # analyst asks for review
     approve_shadow(conn, approver, rule_id, revision, reviewed_hash)  # approver, not the author, exact hash
     replay(conn, rev, job_ids, discovery_config, min_forecast_days=N)  # counts per day + forecast; no alerts
-    may_publish_rule(settings, rev, approval, mode)                 # the only rule publication gate
+    approve_rollout / activate / pause / resume / rollback        # 15C limited rollout (argus.rules.rollout)
+    may_publish_rule(settings, rev, approval, mode, gate)           # the only rule publication gate
 
 Publication policy: no rule raises or publishes an alert here. Shadow evaluation records would-be alerts as counts
-and a bounded reference sample. Rule-originated alerts need a limited_rollout approval of the exact revision (15C),
-a production-enabled deployment and production mode; today none can exist.
+and a bounded reference sample. Rule-originated alerts (created only by argus.alerts.rollout) need a limited_rollout
+approval of the exact revision, an active activation within its ceilings, no global pause, a production-enabled
+deployment, a non-test run and production mode.
 """
 
 from .evaluate import Firing, Match, RuleFact, evaluate, fire

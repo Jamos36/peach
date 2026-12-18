@@ -1,16 +1,23 @@
-"""Local reports (17B): Markdown, HTML and CSV from one approved report model per case, run or finding.
+"""Local reports (17B, 17C): every format from one approved report model per case, run or finding.
 
-    GET  /cases/{case_id}/report?job_id&finding_id&profile&exclude&format   draft: redacted model, content hash
-                                                                            and (with format) its rendering
-    GET  /cases/{case_id}/report/render?...&format                          draft rendering as a download
+    GET  /report-formats                                                    formats and their availability (17C)
+    GET  /cases/{case_id}/report?job_id&finding_id&profile&exclude&format&briefing   draft: redacted model, content
+                                                                            hash and (with a previewable format) its
+                                                                            rendering
+    GET  /cases/{case_id}/report/render?...&format&briefing                 draft rendering as a download
     PUT  /cases/{case_id}/report/recommendations   {job_id, finding_id, text}   analyst-entered recommendations
     POST /cases/{case_id}/reports    {job_id, finding_id, statement, content_sha256}   reviewer sign-off: an
                                                                             immutable report version
     GET  /cases/{case_id}/reports                                           signed versions (metadata)
     GET  /reports/{version_id}?profile&exclude                              a version, its integrity and model
-    POST /reports/{version_id}/exports   {format, profile | exclude}        an export record (hash of the bytes)
+    POST /reports/{version_id}/exports   {format, briefing, profile | exclude}   an export record (hash of the bytes)
     GET  /exports/{export_id}                                               download: membership re-checked, the
                                                                             bytes rendered again and hash-checked
+
+Reconciliation (09C): every run block carries the run's reconciliation summary (omitted periods by source and
+complete gaps, unresolved identities by reason, aggregate-versus-detailed differences; argus.evaluation.reconcile).
+When any run needs it, sign-off requires `reconciliation_acknowledged: true` (else 409 reconciliation_unacknowledged)
+and the signed version records the acknowledgement.
 
 Access: every path goes through `load_in_scope` (404 for non-members, audited); drafts and versions need
 cases.read, recommendations and sign-off cases.write, exports exports.read. The model is gathered only from the
@@ -18,13 +25,17 @@ report's case: other cases never appear (a selection copied from another case na
 status omits other investigations). Redaction is applied to the model before any renderer runs. Evidence states are
 computed without contacting sources: preserved (authorized excerpt), unresolved (run data or scope expired, source
 removed) or live (re-readable through the run's evidence lookup until `live_until`; not re-read for the report).
+
+Formats (17C, argus.reports.formats): a format whose renderer is unavailable is refused (422 renderer_unavailable;
+410 for a recorded export) and left out of sign-off hashes. `briefing` renders the short briefing of the same model
+and redaction; a version records a hash per enabled rendering (`md`, `briefing:md`, ...), an export its key.
 """
 
 import json
 import sqlite3
 import uuid
 from collections.abc import Iterable
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import Field, TypeAdapter
@@ -38,8 +49,11 @@ from argus.contracts import Contract, ErrorEnvelope, EventRef, Interval, RunPlan
 from argus.db import audit, get_source, now_utc, retention_expiry, ts
 from argus.discovery import challenge as ch
 from argus.discovery import findings as finding_store
+from argus.evaluation import reconcile
+from argus.reports import formats as rf
 from argus.reports import model as rm
-from argus.reports.render import CONTENT_TYPES, CSP, FORMATS, Format, render
+from argus.reports.formats import Format
+from argus.reports.render import CSP
 
 from . import discovery_routes, runs
 from .errors import ApiError
@@ -120,7 +134,9 @@ def _run(request: Request, conn: sqlite3.Connection, who: Principal, row: sqlite
                        source_ids=plan.source_ids, subject_ids=plan.subject_ids, modules=plan.modules,
                        analysis_mode=plan.analysis_mode.value, plan_hash=row["plan_hash"],
                        selection=_selection(conn, who, row["id"]), coverage_state=cov.state,
-                       coverage=tuple(coverage), policy=_policy(request, conn, who, row["id"]))
+                       coverage=tuple(coverage), policy=_policy(request, conn, who, row["id"]),
+                       reconciliation=reconcile.report_block(conn, row["id"],
+                                                             getattr(request.app.state, "identity_directory", None)))
 
 
 def _ref(r: EventRef) -> rm.RefBlock:
@@ -268,12 +284,28 @@ def build(request: Request, conn: sqlite3.Connection, who: Principal, scope: rm.
     return model
 
 
+def _render(m: rm.ReportModel, fmt: str, draft: bool = False, briefing: bool = False, status: int = 422) -> bytes:
+    try:
+        return rf.render(m, fmt, draft=draft, briefing=briefing)
+    except rf.RendererUnavailable as e:
+        raise ApiError(status, "renderer_unavailable", "this report format is not available on this server",
+                       {"format": fmt, "reason": e.reason}) from None
+
+
 def _redaction(profile: str | None, exclude: Iterable[str] | None) -> rm.Redaction:
     try:
         return rm.Redaction.of(profile, tuple(exclude or ()))
     except KeyError:
         raise ApiError(422, "profile_unknown", "unknown redaction profile",
                        {"profiles": list(rm.PROFILES)}) from None
+
+
+# Formats -----------------------------------------------------------------------------------------------------
+
+@router.get("/report-formats")
+def report_formats(who: Reader) -> list[rf.FormatInfo]:
+    """Every report format with its availability; the UI offers only the available ones."""
+    return rf.describe()
 
 
 # Drafts ------------------------------------------------------------------------------------------------------
@@ -283,7 +315,9 @@ class ReportDraft(Contract):
     profiles: dict[str, tuple[str, ...]]
     model: rm.ReportModel  # redacted per the requested profile
     format: Format | None = None
-    rendered: str | None = None  # the draft rendering (inert text; HTML only ever shown in a sandboxed frame)
+    briefing: bool = False
+    rendered: str | None = None  # the draft rendering of a previewable (text) format: inert text; HTML only ever
+    # shown in a sandboxed frame. Binary formats (PDF, DOCX, XLSX) are downloaded through /report/render.
 
 
 def _draft(request: Request, conn: sqlite3.Connection, who: Principal, case_id: str, job_id: str | None,
@@ -296,35 +330,39 @@ def _draft(request: Request, conn: sqlite3.Connection, who: Principal, case_id: 
 @router.get("/cases/{case_id}/report")
 def report_draft(case_id: str, request: Request, conn: Conn, who: Reader, job_id: str | None = None,
                  finding_id: str | None = None, profile: str | None = None, exclude: ExcludeQuery = None,
-                 format: Format | None = None) -> ReportDraft:
+                 format: Format | None = None, briefing: bool = False) -> ReportDraft:
     if exclude is None:
         exclude = []
     full, _ = _draft(request, conn, who, case_id, job_id, finding_id, "report.draft")
     red = rm.redact(full, _redaction(profile, exclude), _names(conn))
+    content = _render(red, format, draft=True, briefing=briefing) if format else None
     audit(conn, who.user_id, "report.draft", "case", case_id, red.redaction.profile)
     return ReportDraft(content_sha256=rm.content_sha256(full), profiles=rm.PROFILES, model=red, format=format,
-                       rendered=render(red, format, draft=True).decode("utf-8") if format else None)
+                       briefing=briefing, rendered=content.decode("utf-8")
+                       if content is not None and rf.RENDERERS[format].previewable else None)
 
 
-def _download(content: bytes, fmt: Format, filename: str, sha: str) -> Response:
+def _download(content: bytes, fmt: str, filename: str, sha: str) -> Response:
     headers = {"Content-Disposition": f'attachment; filename="{filename}"', "X-Content-Type-Options": "nosniff",
                "Cache-Control": "no-store", "X-Report-SHA256": sha}
     if fmt == "html":
         headers["Content-Security-Policy"] = CSP
-    return Response(content=content, media_type=CONTENT_TYPES[fmt], headers=headers)
+    return Response(content=content, media_type=rf.RENDERERS[fmt].content_type, headers=headers)
 
 
 @router.get("/cases/{case_id}/report/render")
 def report_draft_render(case_id: str, format: Format, request: Request, conn: Conn, who: Reader,
                         job_id: str | None = None, finding_id: str | None = None, profile: str | None = None,
-                        exclude: ExcludeQuery = None) -> Response:
+                        exclude: ExcludeQuery = None, briefing: bool = False) -> Response:
     if exclude is None:
         exclude = []
     full, _ = _draft(request, conn, who, case_id, job_id, finding_id, "report.draft_render")
     red = rm.redact(full, _redaction(profile, exclude), _names(conn))
-    content = render(red, format, draft=True)
-    audit(conn, who.user_id, "report.draft_render", "case", case_id, f"{format} {red.redaction.profile}")
-    return _download(content, format, f"report-draft-{case_id}.{format}", rm.sha256(content))
+    content = _render(red, format, draft=True, briefing=briefing)
+    audit(conn, who.user_id, "report.draft_render", "case", case_id,
+          f"{rf.key(format, briefing)} {red.redaction.profile}")
+    kind = "briefing" if briefing else "report"
+    return _download(content, format, f"{kind}-draft-{case_id}.{format}", rm.sha256(content))
 
 
 class Recommendations(Contract):
@@ -361,6 +399,8 @@ class SignOffRequest(Contract):
     finding_id: str | None = None
     statement: str = Field(min_length=1, max_length=2000)
     content_sha256: str = Field(min_length=64, max_length=64)  # the draft the reviewer read
+    # 09C: required when a run of the report has omitted periods or unresolved (or unknown) identities
+    reconciliation_acknowledged: bool = False
 
 
 class Integrity(Contract):
@@ -420,16 +460,22 @@ def sign_off(case_id: str, body: SignOffRequest, request: Request, conn: Conn, w
         audit(conn, who.user_id, "report.sign_off", "case", case_id, "report_changed")
         raise ApiError(409, "report_changed", "the report changed since it was previewed; review it again",
                        {"content_sha256": current})
+    pending = [r.job_id for r in full.runs if r.reconciliation is None or r.reconciliation.needs_acknowledgement]
+    if pending and not body.reconciliation_acknowledged:
+        audit(conn, who.user_id, "report.sign_off", "case", case_id, "reconciliation_unacknowledged")
+        raise ApiError(409, "reconciliation_unacknowledged", "acknowledge the omitted periods and unresolved "
+                       "identities shown in the report's reconciliation before signing", {"job_ids": pending})
     version = conn.execute("SELECT coalesce(max(version), 0) + 1 FROM report_versions WHERE case_id = ? AND "
                            "scope_kind = ? AND job_id IS ? AND finding_id IS ?",
                            (case_id, scope.kind, scope.job_id, scope.finding_id)).fetchone()[0]
     now = now_utc()
     signed = full.model_copy(update={"sign_off": rm.SignOff(reviewer_id=who.user_id, reviewer=who.username,
                                                             signed_at=now, statement=body.statement.strip(),
-                                                            version=version)})
+                                                            version=version,
+                                                            reconciliation_acknowledged=bool(pending))})
     text = rm.model_json(signed)
     signed = rm.ReportModel.model_validate_json(text)  # exactly what is stored
-    rendered = {f: rm.sha256(render(signed, f)) for f in FORMATS}
+    rendered = rf.signed_hashes(signed)  # every enabled format, report and briefing
     vid = f"rpt-{uuid.uuid4().hex[:20]}"
     conn.execute("INSERT INTO report_versions (id, case_id, scope_kind, job_id, finding_id, version, model_json, "
                  "model_sha256, content_sha256, rendered_json, signed_by, signed_at, statement, expires_at) "
@@ -476,6 +522,7 @@ def get_version(version_id: str, conn: Conn, who: Reader, profile: str | None = 
 
 class ExportRequest(Contract):
     format: Format
+    briefing: bool = False
     profile: str | None = None
     exclude: tuple[rm.Exclusion, ...] = ()
 
@@ -485,6 +532,7 @@ class ExportView(Contract):
     version_id: str
     case_id: str
     format: Format
+    briefing: bool = False
     redaction: rm.Redaction
     sha256: str
     created_at: UtcDatetime
@@ -506,18 +554,19 @@ def create_export(version_id: str, body: ExportRequest, conn: Conn, who: Exporte
     row = _version_row(conn, who, version_id, "export.create")
     model = _intact(conn, who, row, "export.create")
     red = rm.redact(model, _redaction(body.profile, body.exclude), _names(conn))
-    sha = rm.sha256(render(red, body.format))
+    sha = rm.sha256(_render(red, body.format, briefing=body.briefing))
     eid = f"exp-{uuid.uuid4().hex[:20]}"
     now = now_utc()
     limits = [x for x in (retention_expiry(conn, "exports", now), row["expires_at"]) if x]
     expires = min(limits) if limits else None
     conn.execute("INSERT INTO exports (id, case_id, created_by, format, created_at, expires_at, report_version_id, "
                  "profile_json, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                 (eid, row["case_id"], who.user_id, body.format, ts(now), expires, version_id,
+                 (eid, row["case_id"], who.user_id, rf.key(body.format, body.briefing), ts(now), expires, version_id,
                   red.redaction.model_dump_json(), sha))
-    audit(conn, who.user_id, "export.create", "export", eid, f"{body.format} {red.redaction.profile}")
+    audit(conn, who.user_id, "export.create", "export", eid,
+          f"{rf.key(body.format, body.briefing)} {red.redaction.profile}")
     return ExportView(export_id=eid, version_id=version_id, case_id=row["case_id"], format=body.format,
-                      redaction=red.redaction, sha256=sha, created_at=now, expires_at=expires,
+                      briefing=body.briefing, redaction=red.redaction, sha256=sha, created_at=now, expires_at=expires,
                       download=f"/api/v1/exports/{eid}")
 
 
@@ -525,7 +574,8 @@ def create_export(version_id: str, body: ExportRequest, conn: Conn, who: Exporte
 def list_exports(case_id: str, conn: Conn, who: Exporter) -> list[ExportView]:
     load_in_scope(conn, who, "case", case_id, action="export.list")
     return [ExportView(export_id=r["id"], version_id=r["report_version_id"], case_id=r["case_id"],
-                       format=r["format"], redaction=rm.Redaction.model_validate_json(r["profile_json"]),
+                       format=rf.parse_key(r["format"])[0], briefing=rf.parse_key(r["format"])[1],
+                       redaction=rm.Redaction.model_validate_json(r["profile_json"]),
                        sha256=r["sha256"], created_at=r["created_at"], expires_at=r["expires_at"],
                        download=f"/api/v1/exports/{r['id']}")
             for r in conn.execute("SELECT * FROM exports WHERE case_id = ? AND report_version_id IS NOT NULL AND "
@@ -534,7 +584,7 @@ def list_exports(case_id: str, conn: Conn, who: Exporter) -> list[ExportView]:
 
 
 @router.get("/exports/{export_id}", response_class=Response,
-            responses={200: {"content": {t.split(";")[0]: {} for t in CONTENT_TYPES.values()}}})
+            responses={200: {"content": {r.content_type.split(";")[0]: {} for r in rf.RENDERERS.values()}}})
 def download_export(export_id: str, conn: Conn, who: Exporter) -> Response:
     """Membership is checked on every download, so removing a member blocks it at once. The bytes are rendered
     again from the signed version under the recorded profile and must match the recorded hash."""
@@ -545,13 +595,14 @@ def download_export(export_id: str, conn: Conn, who: Exporter) -> Response:
         raise ApiError(410, "export_unavailable", "this export has no stored report version to render")
     version = conn.execute("SELECT * FROM report_versions WHERE id = ?", (row["report_version_id"],)).fetchone()
     model = _intact(conn, who, version, "export.download")
-    fmt: Literal["md", "html", "csv"] = row["format"]
+    fmt, briefing = rf.parse_key(row["format"])
     red = rm.redact(model, rm.Redaction.model_validate_json(row["profile_json"]), _names(conn))
-    content = render(red, fmt)
+    content = _render(red, fmt, briefing=briefing, status=410)  # its renderer was disabled since the export
     sha = rm.sha256(content)
     if sha != row["sha256"]:
         audit(conn, who.user_id, "export.download", "export", export_id, "integrity_failed")
         conn.commit()
         raise ApiError(409, "integrity_failed", "the rendered export does not match its recorded hash")
     audit(conn, who.user_id, "export.download", "export", export_id, "granted")
-    return _download(content, fmt, f"report-{version['case_id']}-v{version['version']}-{export_id}.{fmt}", sha)
+    kind = "briefing" if briefing else "report"
+    return _download(content, fmt, f"{kind}-{version['case_id']}-v{version['version']}-{export_id}.{fmt}", sha)

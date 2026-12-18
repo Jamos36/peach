@@ -3,7 +3,8 @@
 Both pipeline runners (single source 04A/05A and planned 04B/05B) are wrapped with behavioral analytics (06A):
 analysis runs after the windows, inside the job, only when the frozen plan lists the "analytics" module. Then the
 07C background discovery review pass runs when the plan lists "discovery" and review is configured, then the 15B
-rule shadow evaluation (argus.rules.shadow) when any revision is approved for shadow.
+rule shadow evaluation (argus.rules.shadow) when any revision is approved for shadow, then the 15C rollout
+evaluation (argus.alerts.rollout) when any rule revision has a current activation.
 
 Discovery (08A) reads `<config_dir>/discovery.json` with the same envelope (`config` a DiscoveryConfig), loaded once
 at startup into app.state.discovery_config.
@@ -102,9 +103,11 @@ def change_inputs(directory: Callable[[], Directory | None] | None = None,
 
 def build_runners(settings: Settings, db: Database, binder: Binder,
                   directory: Callable[[], Directory | None] | None = None,
-                  grants: Callable[[], Sequence | None] | None = None) -> dict[str, Runner]:
+                  grants: Callable[[], Sequence | None] | None = None,
+                  publisher: Callable[[], object] | None = None) -> dict[str, Runner]:
     """Runners by job kind: the registered ones plus both pipeline kinds wrapped with analytics. `directory` and
-    `grants` supply 06B context per job (no grant source is wired yet: None)."""
+    `grants` supply 06B context per job (no grant source is wired yet: None). `publisher` returns the deployment's
+    alert publisher for rule alerts (default: argus.alerts.LocalOnlyPublisher)."""
 
     def config() -> AnalyticsConfig | None:
         return load_analytics_config(settings)
@@ -112,7 +115,7 @@ def build_runners(settings: Settings, db: Database, binder: Binder,
     inputs = change_inputs(directory, grants)
 
     def wrap(runner: Runner) -> Runner:
-        return with_rule_shadow(with_discovery(with_analysis(runner, config, db, inputs=inputs)))
+        return with_rule_rollout(with_rule_shadow(with_discovery(with_analysis(runner, config, db, inputs=inputs))))
 
     def with_discovery(analysed: Runner) -> Runner:
         try:
@@ -132,6 +135,18 @@ def build_runners(settings: Settings, db: Database, binder: Binder,
         # 15B shadow evaluation of approved-for-shadow rule revisions on the job's stored outputs: counts and a
         # bounded sample only; never an alert, a publisher call or a notification.
         return with_shadow(reviewed, db, discovery_config=lambda: load_discovery_config(settings))
+
+    def with_rule_rollout(shadowed: Runner) -> Runner:
+        try:
+            from argus.alerts import LocalOnlyPublisher
+            from argus.alerts.rollout import with_rollout  # optional modules
+        except ImportError:
+            return shadowed
+        # 15C: activated revisions create production alerts only when every gate passes (production authorized,
+        # non-test run, active and within ceilings); otherwise their matches are counted as suppressed.
+        return with_rollout(shadowed, db, settings=lambda: settings,
+                            publisher=publisher or (lambda: LocalOnlyPublisher()),
+                            discovery_config=lambda: load_discovery_config(settings))
 
     return {**RUNNERS,
             SINGLE_SOURCE: wrap(single_source_runner(settings, binder)),

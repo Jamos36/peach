@@ -264,6 +264,17 @@ class JobContext:
                               for s in subjects])
         return True
 
+    def record_window_gap(self, window: Window, cause: str, code: str | None = None) -> None:
+        """09C: why a window was left uncommitted this attempt ('budget' with the budget name, or 'failed' with
+        a payload-free failure code). Replaces an earlier attempt's record; readers ignore committed windows."""
+        with self._worker.db.transaction() as conn:
+            conn.execute("INSERT INTO window_gaps (job_id, source_id, window_start, window_end, cause, code, attempt, "
+                         "recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (job_id, source_id, window_start) "
+                         "DO UPDATE SET window_end = excluded.window_end, cause = excluded.cause, "
+                         "code = excluded.code, attempt = excluded.attempt, recorded_at = excluded.recorded_at",
+                         (self.job_id, *window.key, ts(window.end), cause, code, self.attempt,
+                          ts(self._worker.clock())))
+
     def checkpoints(self, source_id: str) -> list["Checkpoint"]:
         """Committed windows of one source (any attempt), ordered by start, with their cursor and counts."""
         with self._worker.db.transaction() as conn:

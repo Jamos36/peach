@@ -47,6 +47,31 @@ def redact_secrets(text: str) -> str:
     return text
 
 
+OTHER = "other"
+CATEGORY_CHARS = 40
+# A categorical key: one to four short words of letters, digits and _ . : - (no paths, no key=value, no quoting).
+_CATEGORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*(?: [A-Za-z0-9_.:-]+){0,3}")
+# Opaque runs that may be keys, tokens or identifiers rather than categories.
+_OPAQUE = re.compile(r"(?=[\w.:-]*[a-z])(?=[\w.:-]*[A-Z])(?=[\w.:-]*\d)[\w.:-]{10,}|"
+                     r"(?=[\w.:-]*[A-Za-z])(?=[\w.:-]*\d)[\w.:-]{16,}")
+
+
+def category(value: str | None, max_chars: int = CATEGORY_CHARS) -> str | None:
+    """A record value reduced to a categorical key that may be stored or shown to a model: the value itself when it
+    is a short vocabulary-like token (an action such as `logon`, an outcome such as `success`, an executable base
+    name such as `cmd.exe`) that carries no credential, identifier, address, path or opaque token; otherwise
+    `other`. None stays None. Never returns record text beyond such a token."""
+    if value is None:
+        return None
+    v = _CONTROL.sub("", str(value)).strip()
+    if not v:
+        return None
+    if (len(v) > max_chars or not _CATEGORY.fullmatch(v) or redact_secrets(v) != v or _OPAQUE.search(v)
+            or _IPV4.search(v) or _USER_KV.search(v)):
+        return OTHER
+    return v
+
+
 class Redactor:
     """`keep`: the in-scope subject ids, shown verbatim. `aliases`: other in-scope subject references (directory
     aliases), shown as `alias-N`. Everything else identifying is pseudonymized."""
