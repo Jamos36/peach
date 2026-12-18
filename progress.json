@@ -1,3 +1,26 @@
 {
-  "00A": {"owner": "Argus-Lead", "status": "done", "note": "AGENTS.md, DECISIONS.md, ownership map, tool availability and memory isolation recorded. Dev skills vendored under .claude/skills.", "evidence": "AGENTS.md; DECISIONS.md; docs/handoffs/2026-12-17-1.md"}
+ "00A": {
+  "owner": "Argus-Lead",
+  "status": "done",
+  "note": "AGENTS.md, DECISIONS.md, ownership map, tool availability and memory isolation recorded. Dev skills vendored under .claude/skills.",
+  "evidence": "AGENTS.md; DECISIONS.md; docs/handoffs/2026-12-17-1.md"
+ },
+ "00B": {
+  "owner": "Forge",
+  "status": "done",
+  "note": "Inventory generator, artifacts.toml, generated REQUIREMENTS_INVENTORY.md/inventory.json and supply directory map. 13 missing/unverified artifacts listed together (SQL extras licenses, base image digests, ATT&CK/ATLAS snapshots, tiktoken encodings, CA bundle, npm placeholder). Refresh in 20B.",
+  "evidence": "deploy/inventory/REQUIREMENTS_INVENTORY.md; backend/tests/test_ops_inventory.py (11 passed) @ b28191f"
+ },
+ "00C": {
+  "owner": "Sentinel",
+  "status": "done",
+  "note": "Hygiene scan (secrets, data files, personal data patterns, session memory, live query artifacts, synthetic generators) and internal validation checklist.",
+  "evidence": "backend/tests/contract (43 passed, 0 findings on checkout) @ d131eda; docs/validation/internal_validation_checklist.md"
+ },
+ "01B": {
+  "owner": "Keel",
+  "status": "done",
+  "note": "Pydantic contracts (run plan, adapter protocol, event, coverage, finding, job lifecycle, state records), module registry with manifests/negotiation/dependency checks, typed settings, /api/v1 health/version/modules/capabilities, OpenAPI. Placeholder manifest capabilities to be confirmed by owning roles.",
+  "evidence": "backend/tests/test_api_modules.py, test_api_errors.py, test_contracts_*.py, test_modules_registry.py (50 new, 104 total passed)"
+ }
 }
