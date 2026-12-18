@@ -34,5 +34,17 @@
   "status": "site_pending",
   "note": "File export adapter implemented with staging, approved mappings, explicit timezone, row accounting invariant. Site: reconcile accepted/excluded/rejected against a real authorized export and native count; confirm cleanup on real scratch mount.",
   "evidence": "backend/tests/test_adapters_file_export_*.py (46 passed) @ 4ba65f9"
+ },
+ "01C": {
+  "owner": "Keel",
+  "status": "done",
+  "note": "Local accounts (scrypt), distinct roles, sessions, case-scope 404 + audited denials, setup-only-from-loopback unconfigured mode, SQLite migrations, audit, retention purge, read-only source configs with secret refs, egress allowlist on every request and redirect, idempotent investigations API. Enterprise auth remains a site decision.",
+  "evidence": "backend/tests/test_setup_mode.py, test_auth_access.py, test_jobs_api.py, test_egress_allowlist.py, test_db_state.py @ 54cdfd3"
+ },
+ "02A": {
+  "owner": "Lumen",
+  "status": "done",
+  "note": "Vite/React/TS shell, collapsible navy nav, module-gated routes (unavailable page by URL), real empty states with setup actions, error and setup-required states, DataTable. Gaps for 02B: login screen, setup forms.",
+  "evidence": "frontend: npm run typecheck, npm test (23 passed), npm run build @ 8353b25"
  }
 }
