@@ -46,5 +46,11 @@
   "status": "done",
   "note": "Vite/React/TS shell, collapsible navy nav, module-gated routes (unavailable page by URL), real empty states with setup actions, error and setup-required states, DataTable. Gaps for 02B: login screen, setup forms.",
   "evidence": "frontend: npm run typecheck, npm test (23 passed), npm run build @ 8353b25"
+ },
+ "01A": {
+  "owner": "Forge",
+  "status": "site_pending",
+  "note": "Dockerfile (supply build context, no public registry pulls, hygiene scan in build, non-root, read-only root), compose (separate config/secrets ro, findings/state rw, bounded tmpfs scratch, no egress NAT, 127.0.0.1 bind). Sandbox Docker cannot mount (no CAP_SYS_ADMIN): image build/run unverified; same steps verified on host incl. restart persistence. Site: build with --network none from supplied artifacts, run, recreate, verify persistence and image contents.",
+  "evidence": "backend/tests/test_ops_build.py; docs/ops/deploy.md; host-run equivalence summary in handoff"
  }
 }
