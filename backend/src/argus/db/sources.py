@@ -14,6 +14,9 @@ _WRITE_SCOPE = re.compile(r"\*|write|delet|admin|manage|modif|creat|updat|insert
 _SECRET_KEY = re.compile(r"pass|secret|token|credential|api_?key|private|auth|cookie")
 
 
+_URL_USERINFO = re.compile(r"^[a-z][a-z0-9+.-]*://[^/?#]*@", re.IGNORECASE)
+
+
 class SourceConfig(Contract):
     """Non-secret source settings. Credentials come from `Settings.read_secret(secret_ref)` at use time."""
 
@@ -37,6 +40,8 @@ class SourceConfig(Contract):
     def _no_inline_secrets(cls, options: dict) -> dict:
         if any(_SECRET_KEY.search(k.lower()) for k in options):
             raise ValueError("credentials must be given as secret_ref, not inline options")
+        if any(isinstance(v, str) and _URL_USERINFO.search(v) for v in options.values()):
+            raise ValueError("credentials must be given as secret_ref, not embedded in a URL")
         return options
 
 

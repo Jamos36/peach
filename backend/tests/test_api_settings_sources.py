@@ -113,16 +113,15 @@ def test_unavailable_module_and_missing_test_hook(world):
     assert c.post("/api/v1/sources/src-9/test", headers=h).status_code == 404
 
 
-def test_endpoint_checks_and_url_credentials_masked(world):
+def test_endpoint_checks_and_url_credentials_rejected(world):
     c, h = world["c"], world["h"]
     opts = {"url": "https://" + USERINFO + "@src.internal/api", "other": "https://elsewhere.internal/"}
-    c.put("/api/v1/sources/src-1", json={**SRC, "options": opts}, headers=h)
-    r = c.get("/api/v1/settings/sources", headers=h)
-    assert "urlpass-1" not in r.text
-    v = r.json()[0]
-    assert v["config"]["options"]["url"] == "https://***@src.internal/api"
+    r = c.put("/api/v1/sources/src-1", json={**SRC, "options": opts}, headers=h)
+    assert r.status_code == 422 and "urlpass-1" not in r.text
+    c.put("/api/v1/sources/src-1", json={**SRC, "options": {"url": "https://src.internal/api", "other": "https://elsewhere.internal/"}}, headers=h)
+    v = c.get("/api/v1/settings/sources", headers=h).json()[0]
     codes = {chk["code"] for chk in v["checks"]}
-    assert codes == {"credentials_in_url", "not_allowlisted", "missing_trust_configuration"}
+    assert codes == {"not_allowlisted", "missing_trust_configuration"}
 
 
 def test_trust_configured_and_allowlisted_reports_no_checks(tmp_path):

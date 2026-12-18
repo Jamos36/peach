@@ -103,3 +103,16 @@ def test_retention_expiry_only_from_site_policy(db):
         assert retention_expiry(conn, "findings", now=T0) is None  # no built-in retention period
         conn.execute("INSERT INTO retention_policies (object_type, days) VALUES ('findings', 7)")
         assert retention_expiry(conn, "findings", now=T0) == ts(T0 + timedelta(days=7))
+
+
+def test_source_config_rejects_credentials_embedded_in_url_options():
+    import pytest
+    from pydantic import ValidationError
+
+    from argus.db.sources import SourceConfig
+
+    url = "https://" + "user-a" + ":" + "x" * 8 + "@search.example.invalid:9200"
+    with pytest.raises(ValidationError):
+        SourceConfig(id="src-1", kind="elastic", name="n", read_only=True, options={"url": url})
+    assert SourceConfig(id="src-1", kind="elastic", name="n", read_only=True,
+                        options={"url": "https://search.example.invalid:9200"}).options["url"]
