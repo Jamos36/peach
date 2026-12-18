@@ -172,8 +172,8 @@ def test_budget_revision_after_exhaustion_resumes_without_resetting_spent_counte
     assert (bad.status_code, bad.json()["code"]) == (422, "budget_decrease")
     same = _patch(env, job, {"budgets": {"max_rows": 1}, "reason": "r", "expected_revision": 0})
     assert (same.status_code, same.json()["code"]) == (422, "no_change")
-    tokens = _patch(env, job, {"budgets": {"max_tokens": 9}, "reason": "r", "expected_revision": 0})
-    assert tokens.status_code == 422  # only source budgets the worker enforces are revisable here
+    elapsed = _patch(env, job, {"budgets": {"max_elapsed_seconds": 9}, "reason": "r", "expected_revision": 0})
+    assert elapsed.status_code == 422  # not revisable here
     r = _patch(env, job, {"budgets": {"max_rows": 10}, "reason": "reason-b", "expected_revision": 0})
     assert r.status_code == 200, r.json()
     b = r.json()
@@ -227,6 +227,68 @@ def test_new_limit_below_spent_is_refused_and_running_jobs_must_pause_first(env)
     w.release()
     assert w2.startup() and w2.run_once() == job
     assert budgets == [50, 50]  # the worker applies the latest revision
+
+
+def test_inference_budgets_are_revisable_raise_only_not_below_spent_and_read_by_the_ledger(env):
+    """10C gap: a run stopped on inference_budget_exhausted resumes with more model budget."""
+    from argus.inference.scheduler import JobBudget
+    from argus.jobs.budgets import job_budget
+
+    db = env.app.state.db
+    job = queued_job(db, "run-i", kind=KIND)
+    with db.transaction() as conn:
+        conn.executemany("INSERT INTO job_usage (job_id, name, amount) VALUES (?, ?, ?)",
+                         [(job, "inference_input_tokens", 60), (job, "inference_output_tokens", 40),
+                          (job, "inference_requests", 3)])
+    b = _get(env, job, "budgets").json()
+    assert (b["tokens_spent"], b["model_requests_spent"]) == (100, 3)
+    assert b["current"]["max_tokens"] is None and b["current"]["max_model_requests"] is None
+
+    low = _patch(env, job, {"budgets": {"max_tokens": 99}, "reason": "r", "expected_revision": 0})
+    assert (low.status_code, low.json()["code"], low.json()["detail"]["spent"]) == (422, "below_spent", 100)
+    low = _patch(env, job, {"budgets": {"max_model_requests": 2}, "reason": "r", "expected_revision": 0})
+    assert (low.status_code, low.json()["code"]) == (422, "below_spent")
+    r = _patch(env, job, {"budgets": {"max_tokens": 150, "max_model_requests": 4}, "reason": "r",
+                          "expected_revision": 0})
+    assert r.status_code == 200, r.json()
+    assert (r.json()["current"]["max_tokens"], r.json()["current"]["max_model_requests"]) == (150, 4)
+    down = _patch(env, job, {"budgets": {"max_tokens": 120}, "reason": "r", "expected_revision": 1})
+    assert (down.status_code, down.json()["code"]) == (422, "budget_decrease")
+    assert _patch(env, job, {"budgets": {"max_tokens": 500}, "reason": "r", "expected_revision": 1}).status_code == 200
+    assert _audit(env, "job.budget_revision", job) == ["revision 1", "revision 2"]
+
+    with db.transaction() as conn:
+        plan = RunPlan.model_validate_json(conn.execute("SELECT plan_json FROM jobs WHERE id = ?",
+                                                        (job,)).fetchone()[0])
+        assert JobBudget.from_plan(plan) == JobBudget()  # the frozen plan is unchanged
+        assert job_budget(conn, job, plan) == JobBudget(tokens=500, requests=4)  # the ledger reads the latest
+    usage = _get(env, job, "usage").json()["budget"]
+    assert (usage["tokens"], usage["requests"], usage["tokens_remaining"], usage["requests_remaining"]) == (
+        500, 4, 400, 1)
+
+    seen_budgets = []
+
+    def record(ctx, i):
+        seen_budgets.append(JobBudget.from_plan(ctx.plan))
+
+    w = Worker(env.s, db, {KIND: window_runner(1, [], on_window=record)})
+    assert w.startup() and w.run_once() == job
+    assert seen_budgets == [JobBudget(tokens=500, requests=4)]  # applied at the worker's next start
+
+
+def test_model_request_budget_is_left_out_of_the_plan_hash_while_unset():
+    from _worker_support import plan as make_plan
+
+    p = make_plan("run-h")
+    body = p.model_dump(mode="json", exclude={"run_id", "config_hash"})
+    body["budgets"].pop("max_model_requests")
+    if not p.subject_ids:
+        body.pop("subject_ids")
+    from argus.contracts.common import config_hash
+    assert p.config_hash == config_hash(body)  # plans stored before the field keep their hash
+    set_ = p.model_copy(update={"budgets": p.budgets.model_copy(update={"max_model_requests": 3}),
+                                "config_hash": ""})
+    assert RunPlan.model_validate(set_.model_dump()).config_hash != p.config_hash
 
 
 @pytest.mark.parametrize("user", ["user-b"])

@@ -3,11 +3,14 @@
 import sqlite3
 import uuid
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import date
 from typing import Literal
 
 from pydantic import TypeAdapter
 
+from argus.commands.model import IndicatorCode, ParsedCapture, ParsedCommand
+from argus.commands.policy import INDICATOR_ONLY, alert_block
 from argus.contracts import Contract, EventRef, Interval, UtcDatetime
 from argus.db import audit, now_utc, retention_expiry, ts
 from argus.settings import Settings
@@ -79,6 +82,16 @@ def production_block(settings: Settings, run_is_test: bool, requested: Mode) -> 
     return None
 
 
+def command_block(basis: tuple[str, ...], commands: Sequence[ParsedCommand | ParsedCapture] = ()) -> str | None:
+    """Encoded or obfuscated command content alone never raises an alert (11B policy). A basis made only of
+    indicator flags is refused outright; every parsed command among the evidence must pass
+    `argus.commands.policy.may_alert` with the alert's basis."""
+    flags = {c.value for c in IndicatorCode}
+    if basis and all(not b.strip() or b.strip().lower() in flags for b in basis):
+        return INDICATOR_ONLY
+    return next((block for p in commands if (block := alert_block(p, basis))), None)
+
+
 def _refuse(conn: sqlite3.Connection, actor: str, action: str, object_type: str, object_id: str | None,
             status: int, code: str, message: str) -> AlertError:
     audit(conn, actor, action, object_type, object_id, code)
@@ -89,15 +102,21 @@ def _refuse(conn: sqlite3.Connection, actor: str, action: str, object_type: str,
 def create_manual(conn: sqlite3.Connection, settings: Settings, publisher: AlertPublisher, *, actor: str,
                   permissions: frozenset[str], case_id: str, job_id: str, run_is_test: bool,
                   evidence: tuple[EventRef, ...], period: Interval, subject_ref: str | None, reason: str,
-                  mode: Mode = "test", finding: tuple[str, int] | None = None) -> AlertView:
+                  mode: Mode = "test", finding: tuple[str, int] | None = None,
+                  basis: tuple[str, ...] = (), commands: Sequence[ParsedCommand | ParsedCapture] = ()) -> AlertView:
     """The single alert creation path: an analyst's explicit request with a reason. Callers have checked case
-    scope and that evidence, subject and period lie in the run's scope."""
+    scope and that evidence, subject and period lie in the run's scope. `basis` names what the alert rests on
+    (the route's default is the analyst's explicit decision); `commands` are the parsed command records among the
+    evidence, checked against the command alert policy."""
     if "alerts.create" not in permissions:
         raise _refuse(conn, actor, "alert.create", "job", job_id, 403, "forbidden", "permission required")
     if not reason.strip():
         raise AlertError(422, "reason_required", "a manual alert needs a reason")
     if not evidence:
         raise AlertError(422, "evidence_required", "a manual alert needs at least one event reference")
+    if block := command_block(basis, commands):
+        raise _refuse(conn, actor, "alert.create", "job", job_id, 422, block,
+                      "encoded or obfuscated command content alone cannot raise an alert; name an independent basis")
     if block := production_block(settings, run_is_test, mode):
         raise _refuse(conn, actor, "alert.create", "job", job_id, 403, block,
                       "production alerts are not authorized for this deployment" if block.endswith("disabled")

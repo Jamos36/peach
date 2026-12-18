@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from argus import perf
 from argus.contracts import JobState, RunPlan
 from argus.db import retention_expiry, ts
 from argus.jobs.budgets import effective_plan
@@ -180,9 +181,11 @@ class JobContext:
         """Measure scratch use; raise ScratchQuotaExceeded over the per-job or total quota. Returns job bytes."""
         s = self._worker.settings
         used = dir_bytes(self.scratch_dir)
+        perf.peak(perf.SCRATCH_JOB, used)  # 19A: measured peak, recorded before the quota decision
         if used > s.scratch_quota_bytes:
             raise ScratchQuotaExceeded(used, s.scratch_quota_bytes, "job")
         total = dir_bytes(Path(s.scratch_dir))
+        perf.peak(perf.SCRATCH_TOTAL, total)
         if total > s.scratch_total_bytes:
             raise ScratchQuotaExceeded(total, s.scratch_total_bytes, "total")
         return used
@@ -325,6 +328,11 @@ class JobContext:
 
         with self._worker.db.transaction() as conn:
             record_contact(conn, source_id, "pipeline", self._worker.clock(), failure)
+
+    def measure(self, stage: str, source_id: str | None = None, **counts: int | None):
+        """Time a block as one observation of `stage` (19A, argus.perf): `with ctx.measure("analytics"): ...`.
+        Keyword counts: rows, nbytes. A no-op outside a measured attempt."""
+        return perf.measure(stage, source_id, **counts)
 
     def log(self, name: str, **fields: object) -> None:
         """Structured, payload-safe log line tagged with the job id (see argus.worker.logs)."""

@@ -15,9 +15,12 @@ def require_capabilities(*capabilities: str, analysis: str) -> Callable[[Request
     """FastAPI dependency rejecting the request with 424 when any capability is unavailable.
 
     Usage: `@router.post(..., dependencies=[Depends(require_capabilities("source.file_export", analysis="..."))])`
-    """
 
-    def check(request: Request) -> None:
+    Authentication comes first (401 before 424): module enablement is not revealed to unauthenticated callers.
+    """
+    from argus.auth import CurrentPrincipal  # deferred: argus.auth imports argus.api.errors
+
+    def check(request: Request, _principal: CurrentPrincipal) -> None:
         registry = get_registry(request)
         missing = sorted(set(capabilities) - registry.capabilities)
         if missing:

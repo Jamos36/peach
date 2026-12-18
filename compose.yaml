@@ -4,7 +4,8 @@
 #   ARGUS_SCRATCH_SIZE  bound for per-job scratch, e.g. 4g (site budget; no default ships)
 #   ARGUS_SCRATCH_QUOTA_BYTES / ARGUS_SCRATCH_TOTAL_BYTES  worker quotas in bytes (per job / all jobs);
 #                       must fit inside ARGUS_SCRATCH_SIZE. While unset, jobs needing scratch stay paused.
-# Optional: ARGUS_VERSION (image tag), ARGUS_BIND (host address, default 127.0.0.1), ARGUS_PORT (8000).
+# Optional: ARGUS_VERSION (image tag), ARGUS_BIND (host address, default 127.0.0.1), ARGUS_PORT (8000),
+#   ARGUS_EGRESS_ALLOWLIST / ARGUS_EGRESS_HTTP_ALLOWLIST (JSON lists, default "[]" = deny).
 # Updates are manual: load the new image, change ARGUS_VERSION, `docker compose up -d`. No updater runs.
 name: argus
 
@@ -22,7 +23,15 @@ services:
       ARGUS_SCRATCH_QUOTA_BYTES: ${ARGUS_SCRATCH_QUOTA_BYTES:?set ARGUS_SCRATCH_QUOTA_BYTES}
       ARGUS_SCRATCH_TOTAL_BYTES: ${ARGUS_SCRATCH_TOTAL_BYTES:?set ARGUS_SCRATCH_TOTAL_BYTES}
       ARGUS_IMPORT_DIR: /var/argus/imports   # authorized file exports; read-only, originals never modified
-      ARGUS_EGRESS_ALLOWLIST: "[]"   # application-level egress allowlist; empty denies all
+      # Security settings: docs/ops/security_configuration.md. Every default here fails closed.
+      ARGUS_EGRESS_ALLOWLIST: ${ARGUS_EGRESS_ALLOWLIST:-[]}             # JSON list; empty denies all egress
+      ARGUS_EGRESS_HTTP_ALLOWLIST: ${ARGUS_EGRESS_HTTP_ALLOWLIST:-[]}   # plain-http/plaintext exceptions
+      ARGUS_ALERTS_PRODUCTION_ENABLED: "false"   # D-014: owner decision; change only with written authorization
+      # Internal CA (PEM) for sources and model endpoints; put it in config/ and uncomment. Unset: model https
+      # endpoints refuse (trust_not_configured), sources use public roots only.
+      # ARGUS_CA_BUNDLE: /var/argus/config/ca-bundle.pem
+      # Credentials never go here: one file per secret in ${ARGUS_HOST_ROOT}/secrets, referenced by name.
+      # state/ also holds cursor.key (resume-cursor HMAC key, 0600) and, before setup, setup-token (0600).
     volumes:
       - {type: bind, source: "${ARGUS_HOST_ROOT:?set ARGUS_HOST_ROOT}/config", target: /var/argus/config, read_only: true}
       - {type: bind, source: "${ARGUS_HOST_ROOT}/secrets", target: /var/argus/secrets, read_only: true}

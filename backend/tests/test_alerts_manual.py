@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 
 import pytest
+from test_discovery_api import ANALYTICS, API, DAY, TOKEN, at, dev, make_env
 
 import argus
 from argus import alerts
@@ -15,8 +16,6 @@ from argus.auth import create_session, create_user
 from argus.cases import add_member
 from argus.contracts import EventRef, Interval, RunPlan
 from argus.settings import Settings
-
-from test_discovery_api import ANALYTICS, API, DAY, TOKEN, at, dev, make_env
 
 MODULES = frozenset({"file_export", "analytics", "discovery", "inference", "alerts"})
 REF2 = {"source_id": "src-1", "raw_locator": "row:2"}
@@ -102,10 +101,12 @@ def test_basis_and_scope_checks(env):
     assert raise_alert(env, evidence=[{"source_id": "src-9", "raw_locator": "row:2"}]).json()["code"] == \
         "evidence_out_of_scope"
     assert raise_alert(env, subject_ref="subj-b").json()["code"] == "subject_out_of_scope"
-    assert raise_alert(env, period={"start": at(-1).isoformat(), "end": at(1).isoformat()}).json()["code"] == \
+    assert raise_alert(env, period={"start": at(-3).isoformat(), "end": at(-1).isoformat()}).json()["code"] == \
         "period_out_of_scope"
     assert raise_alert(env, user="rev-1").status_code == 403  # alert reviewers do not raise alerts
     assert counts(env)["alerts"] == 0
+    clipped = raise_alert(env, period={"start": at(-1).isoformat(), "end": at(1).isoformat()}).json()
+    assert clipped["period"] == {"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"}
 
 
 def test_production_is_refused_by_default_even_when_requested(env):
@@ -210,7 +211,7 @@ def test_queue_filters(env):
     raise_alert(env)
     env.c.post(f"{API}/alerts/{a1['alert_id']}/assign", json={"assignee": env.rev_1}, headers=env.h["rev-1"])
     env.c.post(f"{API}/alerts/{a1['alert_id']}/status", json={"status": "in_review"}, headers=env.h["rev-1"])
-    get = lambda **p: env.c.get(f"{API}/alerts", params=p, headers=env.h["rev-1"]).json()["total"]  # noqa: E731
+    get = lambda **p: env.c.get(f"{API}/alerts", params=p, headers=env.h["rev-1"]).json()["total"]
     assert get() == 2 and get(status="in_review") == 1 and get(status=["draft", "in_review"]) == 2
     assert get(assignee="me") == 1 and get(assignee="unassigned") == 1 and get(mode="production") == 0
     assert get(subject_ref="subj-b") == 0 and get(case_id=env.case) == 2
@@ -240,7 +241,7 @@ def test_assignee_must_be_a_case_member_with_the_alert_reviewer_role(env):
 def test_status_transitions_and_notes(env):
     aid = raise_alert(env).json()["alert_id"]
     url = f"{API}/alerts/{aid}/status"
-    step = lambda s, who="rev-1": env.c.post(url, json={"status": s}, headers=env.h[who])  # noqa: E731
+    step = lambda s, who="rev-1": env.c.post(url, json={"status": s}, headers=env.h[who])
     assert step("in_review", "user-a").status_code == 403
     assert step("open").json()["code"] == "invalid_transition"  # a test alert never becomes a production alert
     assert step("draft").json()["code"] == "invalid_transition"

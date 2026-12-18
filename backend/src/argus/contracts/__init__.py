@@ -19,7 +19,16 @@ from .api import ErrorEnvelope, Health, VersionInfo
 from .common import CONTRACT_VERSIONS, Contract, Count, Interval, Notice, UtcDatetime, config_hash
 from .coverage import CoverageRecord, CoverageState
 from .event import EventRef, NormalizedEvent, Precision, ProcessInfo, Provenance
-from .finding import Claim, Comparison, Disposition, Finding, FrameworkMapping, Level, ModelProvenance
+from .finding import (
+    Claim,
+    ClaimCount,
+    Comparison,
+    Disposition,
+    Finding,
+    FrameworkMapping,
+    Level,
+    ModelProvenance,
+)
 from .jobs import ALLOWED_TRANSITIONS, IllegalTransition, JobState, transition
 from .modules import CapabilitiesResponse, ModuleManifest, ModulesResponse, ModuleState, ModuleStatus
 from .run_plan import AnalysisMode, Budgets, Retention, RunPlan
@@ -37,6 +46,7 @@ __all__ = [
     "CapabilitiesResponse",
     "Checkpoint",
     "Claim",
+    "ClaimCount",
     "Comparison",
     "ConfigRef",
     "Contract",

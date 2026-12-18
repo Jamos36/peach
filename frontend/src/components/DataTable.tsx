@@ -19,6 +19,9 @@ interface Props<T> {
   initialSort?: { key: string; dir: "ascending" | "descending" };
   filterLabel?: string;
   onRowActivate?: (row: T) => void;
+  /** Controlled text filter (saved views, 02C); internal state when absent. */
+  filter?: string;
+  onFilterChange?: (text: string) => void;
 }
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -31,9 +34,11 @@ function compare(a: string | number | null, b: string | number | null): number {
   return collator.compare(String(a), String(b));
 }
 
-export function DataTable<T>({ caption, columns, rows, rowKey, empty, initialSort, filterLabel, onRowActivate }: Props<T>) {
+export function DataTable<T>({ caption, columns, rows, rowKey, empty, initialSort, filterLabel, onRowActivate, ...p }: Props<T>) {
   const [sort, setSort] = useState(initialSort ?? null);
-  const [filter, setFilter] = useState("");
+  const [ownFilter, setOwnFilter] = useState("");
+  const filter = p.filter ?? ownFilter;
+  const setFilter = p.onFilterChange ?? setOwnFilter;
   const [active, setActive] = useState(0);
   const bodyRef = useRef<HTMLTableSectionElement>(null);
   const filterId = useId();

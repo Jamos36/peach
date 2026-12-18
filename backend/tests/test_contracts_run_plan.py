@@ -59,7 +59,9 @@ def test_config_hash_is_stable_and_sensitive():
     a, b = _plan(), _plan()
     assert a.config_hash == b.config_hash
     # subject_ids is left out of the hash while empty, so plans written before the field keep their hash
-    assert a.config_hash == config_hash(a.model_dump(mode="json", exclude={"run_id", "config_hash", "subject_ids"}))
+    # likewise budgets.max_model_requests while unset (05C/07C, added later)
+    assert a.config_hash == config_hash(a.model_dump(mode="json", exclude={
+        "run_id": True, "config_hash": True, "subject_ids": True, "budgets": {"max_model_requests"}}))
     assert _plan(subject_ids=("subj-a",)).config_hash != a.config_hash
     assert _plan(budgets=Budgets(max_rows=10)).config_hash != a.config_hash
     assert _plan(run_id="run-2").config_hash == a.config_hash

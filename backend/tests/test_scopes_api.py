@@ -119,7 +119,8 @@ def test_run_plan_hash_is_unchanged_without_subject_ids():
             "source_ids": ["src-1"], "modules": ["core"], "analysis_mode": "survey", "test": True}
     legacy = RunPlan.model_validate(plan)
     from argus.contracts import config_hash
-    assert legacy.config_hash == config_hash({k: v for k, v in legacy.model_dump(mode="json").items()
+    legacy_dump = legacy.model_dump(mode="json", exclude={"budgets": {"max_model_requests"}})  # unset: not hashed
+    assert legacy.config_hash == config_hash({k: v for k, v in legacy_dump.items()
                                               if k not in {"run_id", "config_hash", "subject_ids"}})
     with_subject = RunPlan.model_validate({**plan, "subject_ids": ["subj-a"]})
     assert with_subject.config_hash != legacy.config_hash

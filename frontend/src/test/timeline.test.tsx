@@ -89,6 +89,7 @@ function stubRun(extra: Parameters<typeof stubApi>[0] = {}, state = "complete") 
 
 async function openRun() {
   renderAt(J);
+  await userEvent.click(await screen.findByRole("button", { name: /Daily detail/ }));
   return (await screen.findByRole("group", { name: /Daily timeline/ })) as HTMLElement;
 }
 

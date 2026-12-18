@@ -19,6 +19,7 @@ from pathlib import Path
 import duckdb
 import polars as pl
 
+from argus import perf
 from argus.worker import JobPaused, ScratchQuotaExceeded
 
 from .schema import EVENT_SCHEMA
@@ -50,13 +51,16 @@ class WindowBuffer:
             self.spill()
         self.frames.append(frame)
         self.buffered += size
+        perf.peak(perf.FRAME_BUFFER, self.buffered)  # 19A: measured in-memory peak of a window
 
     def spill(self) -> None:
         if not self.frames:
             return
         self.spill_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         path = self.spill_dir / f"part-{len(self.parts):06d}.parquet"
-        pl.concat(self.frames).write_parquet(path)
+        with perf.measure("spill", rows=sum(f.height for f in self.frames)) as m:  # 19A: spill time and bytes
+            pl.concat(self.frames).write_parquet(path)
+            m.bytes = path.stat().st_size
         self.parts.append(path)
         self.frames, self.buffered = [], 0
         self.check_scratch()
@@ -76,6 +80,10 @@ class WindowBuffer:
         self.spill()
         # DuckDB's temp files must fit in what is left of the job's scratch quota, not only be measured afterwards.
         remaining = None if self.quota_bytes is None else max(0, self.quota_bytes - int(self.check_scratch() or 0))
+        with perf.measure("spill.aggregate"):  # 19A: DuckDB aggregation over the spilled parts
+            return self._duckdb_aggregate(remaining)
+
+    def _duckdb_aggregate(self, remaining: int | None) -> tuple[pl.DataFrame, pl.DataFrame]:
         db = self.spill_dir / "spill.duckdb"
         con = duckdb.connect(str(db))
         try:

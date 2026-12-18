@@ -10,10 +10,20 @@ import hashlib
 import sqlite3
 from typing import Literal
 
-from argus.contracts import Contract, Finding, UtcDatetime
+from argus.contracts import Claim, Contract, Finding, UtcDatetime
 from argus.db import now_utc, retention_expiry, ts
 
 from .candidates import Candidate
+
+
+class RemovedClaim(Contract):
+    """A claim taken out of the active claim set (08C), kept visible with who removed it and why."""
+
+    claim: Claim
+    by: Literal["challenge", "analyst"]
+    reason: str  # machine code (challenge) or the analyst's reason
+    record_id: str  # finding_challenges entry
+    at: UtcDatetime
 
 
 class FindingBody(Contract):
@@ -24,6 +34,7 @@ class FindingBody(Contract):
     basis: Candidate
     review_state: Literal["complete", "failed", "unavailable", "not_requested"]
     request_hash: str  # idempotency: the creating request body
+    removed_claims: tuple[RemovedClaim, ...] = ()  # 08C: carried to later versions
 
 
 class StoredFinding(Contract):
@@ -37,6 +48,7 @@ class StoredFinding(Contract):
     created_at: UtcDatetime
     expires_at: UtcDatetime | None = None
     latest_version: int
+    removed_claims: tuple[RemovedClaim, ...] = ()
 
 
 def finding_id(user_id: str, idempotency_key: str) -> str:
@@ -48,7 +60,7 @@ def _stored(row: sqlite3.Row, latest: int) -> StoredFinding:
     return StoredFinding(finding=body.finding, case_id=row["case_id"], job_id=row["job_id"],
                          candidate_id=body.candidate_id, basis=body.basis, review_state=body.review_state,
                          created_by=row["created_by"], created_at=row["created_at"], expires_at=row["expires_at"],
-                         latest_version=latest)
+                         latest_version=latest, removed_claims=body.removed_claims)
 
 
 def insert(conn: sqlite3.Connection, case_id: str, job_id: str, body: FindingBody, user_id: str) -> None:

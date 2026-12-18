@@ -4,7 +4,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { BudgetsView, EstimateView, RunControl, Scope, SubjectsView } from "../api/client";
-import { phase, validateRevision, windowsText } from "../pages/runControlModel";
+import { emptyRevision, phase, validateRevision, windowsText } from "../pages/runControlModel";
 import { core, mod, modulesResponse, renderAt, stubApi } from "./fixtures";
 
 const srcMod = mod("file_export", { provides: ["source.file_export"], ui_routes: ["/setup/sources/file_export"] });
@@ -232,11 +232,20 @@ describe("run control", () => {
 
   it("refuses an empty revision and sets a new limit where none was", () => {
     const view = { ...BUDGETS, current: { max_rows: 10 } };
-    expect(validateRevision(view, { max_rows: "10", max_queries_per_source: "", max_transfer_bytes_per_source: "" }, "r").errors.form)
+    expect(validateRevision(view, { ...emptyRevision(), max_rows: "10" }, "r").errors.form)
       .toMatch(/No limit differs/);
-    const ok = validateRevision(view, { max_rows: "", max_queries_per_source: "", max_transfer_bytes_per_source: "500" }, "r");
+    const ok = validateRevision(view, { ...emptyRevision(), max_transfer_bytes_per_source: "500" }, "r");
     expect(ok.body).toEqual({ budgets: { max_transfer_bytes_per_source: 500 }, reason: "r", expected_revision: 0 });
-    expect(validateRevision(view, { max_rows: "1.5", max_queries_per_source: "", max_transfer_bytes_per_source: "" }, "r").errors.max_rows)
+    expect(validateRevision(view, { ...emptyRevision(), max_rows: "1.5" }, "r").errors.max_rows)
       .toMatch(/whole number/);
+  });
+
+  it("revises the inference budgets against the ledger's spend", () => {
+    const view = { ...BUDGETS, current: { max_tokens: 100 }, tokens_spent: 100, model_requests_spent: 4 };
+    expect(validateRevision(view, { ...emptyRevision(), max_model_requests: "3" }, "r").errors.max_model_requests)
+      .toMatch(/Already spent 4/);
+    expect(validateRevision(view, { ...emptyRevision(), max_tokens: "90" }, "r").errors.max_tokens).toMatch(/only be raised/);
+    expect(validateRevision(view, { ...emptyRevision(), max_tokens: "500", max_model_requests: "9" }, "r").body)
+      .toEqual({ budgets: { max_tokens: 500, max_model_requests: 9 }, reason: "r", expected_revision: 0 });
   });
 });

@@ -32,6 +32,7 @@ from pathlib import Path
 from argus.contracts import JobState, RunPlan, transition
 from argus.db import Database, audit, now_utc, purge_expired, ts
 from argus.jobs import progress_note
+from argus.perf import measured_job
 from argus.settings import Settings
 
 from .context import (
@@ -259,7 +260,8 @@ class Worker:
                 scratch.parent.mkdir(parents=True, exist_ok=True)
                 scratch.mkdir(mode=0o700, exist_ok=True)
                 scratch.chmod(0o700)
-            outcome = runner.run(JobContext(self, row, plan, scratch))
+            with measured_job(self.db, row["id"], row["attempt"], self.clock):  # 19A: timings and peaks only
+                outcome = runner.run(JobContext(self, row, plan, scratch))
             if not isinstance(outcome, Outcome) or outcome.state not in (JobState.complete, JobState.partial):
                 raise JobFailed("invalid_outcome")
             target, code, note = outcome.state, None, outcome.note

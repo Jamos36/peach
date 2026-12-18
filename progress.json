@@ -20,7 +20,7 @@
  "01B": {
   "owner": "Keel",
   "status": "done",
-  "note": "Pydantic contracts (run plan, adapter protocol, event, coverage, finding, job lifecycle, state records), module registry with manifests/negotiation/dependency checks, typed settings, /api/v1 health/version/modules/capabilities, OpenAPI. Placeholder manifest capabilities to be confirmed by owning roles.",
+  "note": "Pydantic contracts (run plan, adapter protocol, event, coverage, finding, job lifecycle, state records), module registry with manifests/negotiation/dependency checks, typed settings, /api/v1 health/version/modules/capabilities, OpenAPI. Placeholder manifest capabilities to be confirmed by owning roles. Hardening (lead-assigned follow-up): require_capabilities authenticates first; empty optional path env values -> None.",
   "evidence": "backend/tests/test_api_modules.py, test_api_errors.py, test_contracts_*.py, test_modules_registry.py (50 new, 104 total passed)"
  },
  "13A": {
@@ -202,5 +202,119 @@
   "status": "review",
   "note": "Recorded coverage policies (survey/deep/exhaustive/custom) with per-stage accounting (eligible/processed/sampled/skipped/truncated); 'exhaustive' label only when every declared stage complete with known denominators; seeded stratified exploration outside candidates; rare action n-gram mining; semantic retrieval interface (unavailable: no embedding client); machine vs model-review counts separate; endpoints coverage-policy/exploration/sequences. Gated by 08A/06B/07C.",
   "evidence": "backend/tests/test_discovery_policy*.py, test_discovery_sequences.py"
+ },
+ "11B": {
+  "owner": "Watchman",
+  "status": "site_pending",
+  "note": "Commands review: live scoped parse of process events (redacted structures, shapes, flags, truncation, lineage within page), frequency comparison with denominators and unknown history reasons, model summary labeled hypothesis (command_text class, server re-reads record), may_alert gate (encoding/obfuscation alone never alerts), Commands tab with escaped rendering and timeline jump. Captured script text not mapped in normalized events. Site: commands.json, real process source, approved commands.summary route.",
+  "evidence": "backend/tests/test_commands_review*.py (18); frontend commands.test.tsx (5)"
+ },
+ "12B": {
+  "owner": "Lumen",
+  "status": "review",
+  "note": "AI governance page: catalog inventory, per-run review (live scoped reads, approved aigov.json), local models/downloads/inference/access history panels with observed/not_observed/unknown cells and reasons, match strength badges, identity chips (user/service/delegated/unresolved), analyst explanations (approved local development etc.) stored beside evidence without changing states; artifact-present-only shows present only. Gated by 12A/10A.",
+  "evidence": "backend/tests/test_api_aigov.py (10); frontend aigov.test.tsx (6)"
+ },
+ "15A": {
+  "owner": "Keel",
+  "status": "review",
+  "note": "Manual alerts from findings or selected run evidence (author + reason preserved), grouped queue by subject/day/rule with measured counts, assignees (alert_reviewer + case member), notes, allowed status transitions, bulk actions with per-item results, case linkage; production gated (D-014), test alerts local drafts with no publisher call; commands alert gate in service layer; Alerts page and Raise alert actions. Gated by 10A.",
+  "evidence": "backend/tests/test_alerts_manual.py (16), test_alerts_commands.py (3); frontend alerts.test.tsx (6)"
+ },
+ "09B": {
+  "owner": "Delphi",
+  "status": "review",
+  "note": "Session (live scoped), daily and monthly summaries with links back to source windows and per-link availability (source_expired/removed/disconnected, scope expired/denied, not committed); change-point drill (before/after rollups, change-day sessions and 09A chains); multi-subject comparison limited to run subjects (403 scope_expansion_refused, audited; narrative agent tools refuse too); summaries expire with job checkpoints (decision: not at scratch end) unless retained with sha256 integrity. Gated by 09A/08B/05C.",
+  "evidence": "backend/tests/test_summaries_build.py (7), test_summaries_api.py (12)"
+ },
+ "13B": {
+  "owner": "Watchman",
+  "status": "site_pending",
+  "note": "Mapping suggestions from approved local rules (predicates over fact ids) and optional model (fact ids only), shared validator rejects unknown/revoked IDs and invented facts; abstention valid; download/presence-only and encoding-only guards; both/neither frameworks; analyst accept/reject/edit -> new finding version with catalog version + sha256 and decision metadata. Site: frameworks.json, real snapshots, approved detection.mapping route, rule review.",
+  "evidence": "backend/tests/test_frameworks_mapping.py (31), test_frameworks_mapping_api.py (12)"
+ },
+ "10B": {
+  "owner": "Lumen",
+  "status": "review",
+  "note": "Explorer: level-of-detail from monthly/daily summaries down to live hour/minute/second reads of the visible day only; gap vs zero vs unknown distinct at every level; synchronized tracks (sources, deviations, change points, chains, command flags) with shared cursor and linked table; drill-down breadcrumbs; layers for observed facts / AI hypotheses / analyst notes; window comparison; per-subject tabs and subject comparison within run; annotations API (case-scoped, author-only edit, never alters evidence). Gated by 10A/09A/05C.",
+  "evidence": "backend/tests/test_annotations_api.py (3); frontend explorer.test.tsx (14), 102 frontend tests"
+ },
+ "10C": {
+  "owner": "Lumen",
+  "status": "review",
+  "note": "Evidence refresh endpoint (keyed per-job fingerprints, states recorded/unchanged/changed/expired/missing/unauthorized/unavailable, no content returned or stored), finding version diff, progressive deep review panel preserving analyst selections by stable id, budget-stop banner with scoped resume (source and server limits). Gaps: fingerprints kept in page memory only; model token budget revision not supported by 05C budgets endpoint (follow-up for Core). Gated by 10B/09B.",
+  "evidence": "backend/tests/test_api_evidence_refresh.py (6); frontend review.test.tsx (10), 125 frontend tests"
+ },
+ "17A": {
+  "owner": "Keel",
+  "status": "review",
+  "note": "Case owner/members/outcome/reopen/append-only notes with history and audit; reference states live/preserved/unresolved; two-step preservation (D-015) with bounded redacted excerpts and sha256 verify (tamper detected); removing a member immediately blocks findings, evidence, alerts, preserved evidence and exports; Cases and Preservation pages. Gated by 15A/10A.",
+  "evidence": "backend/tests/test_cases_manage.py (7), test_cases_preservation.py (9); frontend cases.test.tsx"
+ },
+ "08C": {
+  "owner": "Delphi",
+  "status": "review",
+  "note": "Challenge of findings: deterministic verification always (citations live/preserved/unresolved, sources, dates, counts from exactly-tiling committed windows) plus independent model challenge (fresh session, task discovery.challenge, re-retrieved evidence only); contradicted claims removed with reason, unsupported/unresolved labeled, contrary evidence attached; analyst accept/remove/unresolved/correct with reasons, reject, bounded deepen within run; consequential reasons only recommend; no minimum counts. Gated by 08B.",
+  "evidence": "backend/tests/test_discovery_challenge.py (8), test_discovery_challenge_api.py (16); frontend challenge.test.tsx"
+ },
+ "15B": {
+  "owner": "Watchman",
+  "status": "review",
+  "note": "Versioned nested rules with content hashes; any edit (threshold/prompt/model) is a new revision revoking prior approvals; approver != author enforced in code and DB trigger; AI proposals saved as non-proposable drafts; replay over stored run outputs with daily matches/dedup/cooldown and forecast (mean/median/p95 with day counts, insufficient coverage reported); shadow evaluation of shadow-approved revisions in runners (counts + bounded samples, never alerts/publisher); may_publish_rule + DB trigger block rule-originated alerts (no rollout approval exists until 15C). Command facts not stored, so command rules can't replay yet. Gated by 15A/08A.",
+  "evidence": "backend/tests/test_rules_model.py (20), test_rules_api.py (16)"
+ },
+ "02C": {
+  "owner": "Lumen",
+  "status": "review",
+  "note": "Configurable dashboard (widgets from real API lists only, server-side per-user layout), light/dark/high-contrast themes (AA verified from CSS tokens), saved filtered views restored only after server re-check removing inaccessible ids with reasons, bookmarks re-checked on open, linked windows via BroadcastChannel (ids/time only), browser storage allowlist with startup purge, Cache-Control no-store on /api, chart table/text alternatives. Gated by 02A/05B.",
+  "evidence": "backend/tests/test_workspace_api.py (7); frontend workspace.test.tsx, 158 frontend tests"
+ },
+ "17B": {
+  "owner": "Keel",
+  "status": "review",
+  "note": "Report model per case/run/finding from server state (period, selection, scope, coverage + policy label, findings with claims/evidence states/contrary facts/challenges/mappings, alerts, recommendations, sign-off); totals recomputed (mismatch blocks export); redaction on the model before rendering (full/pseudonymized/external/custom); Markdown/HTML(CSP, no scripts)/CSV(formula-safe) deterministic renderers; immutable hashed sign-off versions; exports re-rendered and hash-checked per download with membership re-check (D-016). Also: max_tokens/max_model_requests budget revisions (10C follow-up). Gated by 17A/10B/13B.",
+  "evidence": "backend/tests/test_reports_api.py (8), test_reports_render.py (14); frontend reports.test.tsx (4)"
+ },
+ "16A": {
+  "owner": "Delphi",
+  "status": "review",
+  "note": "Shared plan service (jobs/planning.py) used by wizard and assistant; NL request -> typed PlanDraft via model (metadata only, no records; schema has no query field; ids must exist in case scopes/sources or the request text); in-scope proposal with estimate, defaults diff and one-time launch token bound to plan hash; out-of-scope -> ScopeChangeProposal with exact delta, no launch, request-scope through normal approver flow; inference unavailable leaves wizard working; proposals 15-min TTL, transcripts not stored. Gated by 07B/05B/10A. Site: assistant.json limits, data-class choice for subject ids.",
+  "evidence": "backend/tests/test_assistant_plans.py (12)"
+ },
+ "13C": {
+  "owner": "Watchman",
+  "status": "review",
+  "note": "Framework matrices per tactic x technique with five separate dimensions (data availability from approved framework_coverage.json + live source/module status; rule implementation; validation from replay/shadow; observation and analyst confirmation scoped to caller's cases), drill-down, non-colour indicators and table alternative; snapshot import adds knowledge only; disconnected connector changes availability only. Rules gained optional techniques field (hash unchanged when absent). Gated by 13B/15B.",
+  "evidence": "backend/tests/test_frameworks_matrix_api.py (9); frontend frameworks.test.tsx (7)"
+ },
+ "14A": {
+  "owner": "Gauss",
+  "status": "review",
+  "note": "Case-scoped graph rebuilt in memory per request from scoped live reads + stored aigov/correlation outputs (no new storage): accounts, devices, resources, models, agents, observations; every edge has time range, sources/lineages, bounded refs, count and confidence basis; shared/sequential infrastructure marked with ambiguous ownership and explicit 'not evidence of collaboration' label; no account-account edges except configured interaction rules (none by default); fan-out/node/depth caps with truncation counts; identities outside the run only counted; table equivalent. Gated by 09A/10B.",
+  "evidence": "backend/tests/test_graph_build.py (9), test_graph_expand.py (6), test_graph_api.py (6)"
+ },
+ "20A": {
+  "owner": "Forge",
+  "status": "site_pending",
+  "note": "docs/ops/security_configuration.md (all security settings with fail-closed behaviour, secrets/rotation, CA/TLS per connector, egress syntax, proxies ignored by design, local-only auth with enterprise seam, generated role matrix, failure-code table); deploy/tools/role_matrix.py; fail-closed suite over every route (401/403/404 audited), missing credentials, no identity-header fallback, unapproved model fallback, egress edge cases, log leak capture; image/compose static checks. No fail-open found; minor: module check before auth on alerts/rules (424 vs 401), empty CA bundle env parsed as cwd, FORWARDED_ALLOW_IPS=* warning, SQL Server CA unsolved, SQL drivers not in image. Site: real host exercise.",
+  "evidence": "backend/tests/test_security_failclosed.py (17), test_ops_build.py; docs/ops/security_configuration.md"
+ },
+ "16B": {
+  "owner": "Lumen",
+  "status": "review",
+  "note": "POST /assistant/ask: scoped 07B session (fixed tools, frozen run scope, window narrowing within run), answer labeled hypothesis, citations mapped to EventRefs with status and source links, structured tool activity (query inspection) incl. refusals, cancel by request id; nothing stored (audit outcome code only, no text in DB/logs). Assistant side panel: context chips, in-memory temporary chat, citation chips open drawer with found/expired state, plan cards (confirm launch, scope change), case switch clears all. Gated by 16A/10B/08C.",
+  "evidence": "backend/tests/test_assistant_conversation.py (13); frontend assistant.test.tsx (9), 174 frontend tests"
+ },
+ "12C": {
+  "owner": "Rill",
+  "status": "review",
+  "note": "Two-person approved AI exceptions with effective-date status, catalog provenance changes for matched entries, agent tool activity (inert tool names), AI timeline per subject x model in temporal-only wording with explicit gaps plus grants/exceptions/explanations/correlation context; all behind optional ai_governance module. Acceptance test: module disabled -> saved finding text survives, AI endpoints 424, timeline/deviations/candidates/alerts/reports/summaries 200, AI tables retained. Gaps: no exception import from site export; no approver UI for exceptions. Gated by 12B/09B.",
+  "evidence": "backend/tests/test_aigov_history.py (13), test_api_aigov_history.py (9); frontend aigov-history.test.tsx (4)"
+ },
+ "14B": {
+  "owner": "Lumen",
+  "status": "review",
+  "note": "Relationships tab (gated on graph module): hand-rolled SVG radial layout, expandable neighbourhoods with separate truncation counts, 404/403/424/config_unset/expired handled without data, common resources with fixed 'shared infrastructure - not evidence of collaboration' label, client-side path view over loaded graph, edge detail with evidence drawer, synchronized timeline window and time filter, equivalent node/edge tables (tables-only toggle); GPU rendering not needed at current caps (frontend/README.md). Also 12C approver panel for AI exceptions. Gated by 14A/12B.",
+  "evidence": "frontend graph.test.tsx (12), aigov-approver.test.tsx (3); 202 frontend tests"
  }
 }

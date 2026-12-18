@@ -8,6 +8,9 @@
 (exploration), sequence mining (sequences) and optional semantic retrieval (semantic; unavailable without an approved
 embedding route).
 
+08C: challenge and verification of kept findings (challenge): deterministic checks of counts, dates, sources and
+citations, an independent model challenge, analyst decisions, rejection and bounded deeper context.
+
 Candidates and model reviews are temporary: computed from job-scoped deviations and stored job-scoped
 (expiring with the run's checkpoints). Only analyst-selected findings persist. Discovery never publishes:
 `may_publish` is False for every discovery basis.

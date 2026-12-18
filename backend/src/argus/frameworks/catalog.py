@@ -65,6 +65,17 @@ class LocalMapping(Contract):
     external_id: str
     policy: str
     note: str | None = None
+    # 13B: an approved mapping with a predicate is a deterministic suggestion rule. Patterns match fact ids of
+    # argus.frameworks.mapping (`kind=value`, `*` and `?` wildcards). Every `all_of` pattern and, when given, one
+    # `any_of` pattern must match; facts matching `contrary` are listed against the suggestion, never hidden.
+    approved_by: str | None = None
+    all_of: tuple[str, ...] = ()
+    any_of: tuple[str, ...] = ()
+    contrary: tuple[str, ...] = ()
+
+    @property
+    def is_rule(self) -> bool:
+        return bool(self.approved_by and (self.all_of or self.any_of))
 
 
 class LocalMappings(Contract):
@@ -190,6 +201,14 @@ class FrameworkCatalog:
         cat = self._catalog(framework, version)
         e = cat and cat["entries"].get(external_id)
         return Entry(framework=framework, snapshot=cat["snapshot"], **e) if e else None
+
+    def entries(self, framework: str, version: str | None = None) -> tuple[SnapshotRef, list[Entry]] | None:
+        """Every active entry of the active (or given) version with its snapshot; None if not imported."""
+        cat = self._catalog(framework, version)
+        if cat is None:
+            return None
+        snap = SnapshotRef(**cat["snapshot"])
+        return snap, [Entry(framework=framework, snapshot=snap, **e) for e in cat["entries"].values()]
 
     def retired(self, framework: str, external_id: str, version: str | None = None) -> str | None:
         """'revoked' or 'deprecated' if the ID exists only as a retired object, else None."""

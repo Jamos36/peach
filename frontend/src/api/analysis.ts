@@ -114,10 +114,23 @@ export interface EventRef {
   raw_locator: string | null;
 }
 
+export type ClaimVerification = "unchecked" | "supported" | "unresolved" | "analyst_accepted";
+
 export interface Claim {
   text: string;
   kind: "observed" | "hypothesis" | "analyst_note";
   event_refs: EventRef[];
+  // 08C: label from a challenge or an analyst decision (absent on older servers: unchecked).
+  verification?: ClaimVerification;
+  verification_reason?: string | null;
+}
+
+export interface RemovedClaim {
+  claim: Claim;
+  by: "challenge" | "analyst";
+  reason: string;
+  record_id: string;
+  at: string;
 }
 
 export interface Signal {
@@ -237,6 +250,7 @@ export interface FindingView {
   created_at: string;
   expires_at: string | null;
   latest_version: number;
+  removed_claims?: RemovedClaim[]; // 08C: claims taken out by a challenge or an analyst
   publishable: false;
   publication_block: string;
 }
@@ -269,6 +283,150 @@ export interface EvidenceView {
   link: SourceLink;
 }
 
+
+// 10B: summaries (09B, argus/correlation/summaries.py), before/after comparison (06B), correlation (09A) and
+// timeline annotations (argus/api/annotations_routes.py).
+
+export interface SummarySourceCount {
+  source_id: string;
+  events: number | null; // null: unknown for this period (reason)
+  reason: string | null; // not_committed | window_spans_period | no_subject_detail | <state>[:<reason>]
+  windows: number;
+  windows_examined: number;
+}
+
+export interface SummaryWindow {
+  source_id: string;
+  start: string;
+  end: string;
+  state: string; // coverage state, no_subject_detail or not_committed
+  events: number | null;
+  reason: string | null;
+  available: boolean;
+  unavailable_reason: string | null;
+}
+
+export interface SummaryFlag {
+  kind: "deviation" | "change_point" | "candidate";
+  ref: string | null;
+  source_id: string | null;
+  day: string;
+  feature: string | null;
+  key: string | null;
+  label: string | null;
+  robust_z: number | null;
+  abs_change: number | null;
+}
+
+export interface Summary {
+  summary_id: string;
+  level: "session" | "daily" | "monthly" | "window";
+  subject_ref: string;
+  period: Interval;
+  events: number | null;
+  events_read?: number | null;
+  complete: boolean;
+  sources: SummarySourceCount[];
+  flags: SummaryFlag[];
+  windows: SummaryWindow[];
+  unavailable: { source_id: string | null; reason: string }[];
+}
+
+export interface SummariesView {
+  job_id: string;
+  state: "available" | "expired" | "config_unset";
+  reason: string | null;
+  level: "session" | "daily" | "monthly";
+  window: Interval | null;
+  window_clipped: boolean;
+  total: number;
+  offset: number;
+  summaries: Summary[];
+  statement: string;
+}
+
+export interface SubjectComparisonView {
+  job_id: string;
+  state: "available" | "expired" | "config_unset";
+  reason: string | null;
+  window: Interval;
+  window_clipped: boolean;
+  subjects: { subject_ref: string; rollup: Summary; periods: Summary[] }[];
+}
+
+export interface WindowStats {
+  period: Interval;
+  n: number;
+  median: number | null;
+  mad: number | null;
+  days: string[];
+  values: number[];
+  gaps: { day: string; reason: string }[];
+  covered_share: number;
+}
+
+export interface BeforeAfterView {
+  job_id: string;
+  state: AnalyticsState;
+  run: AnalyticsRun | null;
+  comparison: {
+    source_id: string; subject_ref: string; feature: string; key: string | null; anchor: string;
+    before: WindowStats; after: WindowStats; abs_change: number | null; effect: number | null; comparator: string;
+  } | null;
+}
+
+export interface ChainObservation {
+  obs_id: string;
+  refs: EventRef[];
+  source_ids: string[];
+  at: string;
+  precision_seconds: number;
+  subject_id: string | null;
+}
+
+export interface CorrelationView {
+  job_id: string;
+  state: "available" | "expired" | "config_unset";
+  reason: string | null;
+  stored: boolean;
+  correlation: {
+    window: Interval;
+    window_clipped: boolean;
+    chains: { chain_id: string; observations: ChainObservation[]; links: { link_id: string; explanation: string; order: string; strength: string }[]; span: Interval; independent_lineages: number }[];
+    statement: string;
+  } | null;
+}
+
+export interface Annotation {
+  annotation_id: string;
+  job_id: string;
+  kind: "analyst_note";
+  subject_ref: string | null;
+  source_id: string | null;
+  start: string;
+  end: string | null;
+  text: string;
+  author: string;
+  author_name: string | null;
+  created_at: string;
+  updated_at: string;
+  version: number;
+}
+
+export interface AnnotationsView {
+  job_id: string;
+  total: number;
+  annotations: Annotation[];
+}
+
+export interface NewAnnotation {
+  text: string;
+  start: string;
+  end?: string | null;
+  subject_ref?: string | null;
+  source_id?: string | null;
+}
+
 function qs(params: Record<string, string | undefined | null>): string {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v) p.set(k, v);
@@ -296,6 +454,20 @@ export const analysis = {
   findingVersions: (fid: string, signal?: AbortSignal) => get<FindingView[]>(`/findings/${enc(fid)}/versions`, signal),
   findingEvidence: (fid: string, signal?: AbortSignal) => get<EvidenceTrail>(`/findings/${enc(fid)}/evidence`, signal),
   caseFindings: (caseId: string, signal?: AbortSignal) => get<FindingView[]>(`/cases/${enc(caseId)}/findings`, signal),
+  summaries: (job: string, q: { level: "daily" | "monthly"; subject?: string; from?: string; to?: string }, signal?: AbortSignal) =>
+    get<SummariesView>(`/investigations/${enc(job)}/summaries${qs({ level: q.level, subject: q.subject, from: q.from, to: q.to })}`, signal),
+  compareSubjects: (job: string, body: { subjects: string[]; level: "daily" | "monthly"; window?: Interval }) =>
+    request<SubjectComparisonView>("POST", `/investigations/${enc(job)}/compare-subjects`, { body: { ...body, narrative: false } }),
+  compare: (job: string, q: { feature: string; key?: string | null; subject: string; source: string; anchor: string; before: number; after: number }, signal?: AbortSignal) =>
+    get<BeforeAfterView>(`/investigations/${enc(job)}/compare${qs({ feature: q.feature, key: q.key, subject: q.subject, source: q.source, anchor: q.anchor, before: String(q.before), after: String(q.after) })}`, signal),
+  correlation: (job: string, ref: EventRef, before: number, after: number, signal?: AbortSignal) =>
+    get<CorrelationView>(`/investigations/${enc(job)}/correlation${qs({ anchor: "event", source: ref.source_id, event_id: ref.source_event_id, locator: ref.raw_locator, before: String(before), after: String(after) })}`, signal),
+  annotations: (job: string, q: { subject?: string; from?: string; to?: string }, signal?: AbortSignal) =>
+    get<AnnotationsView>(`/investigations/${enc(job)}/annotations${qs(q)}`, signal),
+  addAnnotation: (job: string, body: NewAnnotation) => request<Annotation>("POST", `/investigations/${enc(job)}/annotations`, { body }),
+  editAnnotation: (job: string, id: string, text: string, expected_version: number) =>
+    request<Annotation>("PATCH", `/investigations/${enc(job)}/annotations/${enc(id)}`, { body: { text, expected_version } }),
+  deleteAnnotation: (job: string, id: string) => request<void>("DELETE", `/investigations/${enc(job)}/annotations/${enc(id)}`),
 };
 
 /** Source deep links are shown as anchors only for http(s); anything else stays inert text. Never fetched. */

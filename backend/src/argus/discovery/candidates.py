@@ -26,11 +26,30 @@ from typing import Literal
 from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt
 
 from argus.analytics import ChangePoint, Deviation, Feature, Label
-from argus.contracts import Comparison, Contract, Interval
+from argus.contracts import Comparison, Contract, Interval, Level
 from argus.identity.frames import lineage_root
 from argus.inference.scoped import SessionLimits
 
 from .coverage import CoverageConfig
+
+
+class ConsequentialPolicy(Contract):
+    """Which findings ARGUS marks as consequential (challenge recommended), besides those an analyst challenged.
+    Severity and evidence confidence are analyst-set levels; None disables that criterion."""
+
+    alert_referenced: bool
+    min_severity: Level | None
+    min_evidence_confidence: Level | None
+
+
+class ChallengeConfig(Contract):
+    """08C site configuration (no defaults)."""
+
+    session: SessionLimits | None  # None: no model challenge (deterministic verification still runs)
+    context_days: NonNegativeInt  # days on each side of the finding period in the challenger's evidence scope
+    deepen_max_days: NonNegativeInt  # largest extension per side a deeper-context request may ask for
+    deepen_max_requests: NonNegativeInt  # deeper-context requests per finding
+    consequential: ConsequentialPolicy
 
 
 class DiscoveryConfig(Contract):
@@ -44,6 +63,7 @@ class DiscoveryConfig(Contract):
     review_context_days: NonNegativeInt  # days on each side of the window inside the model's evidence scope
     review: SessionLimits | None = None  # None: model review is not configured
     coverage: CoverageConfig | None = None  # 08B optional stages (exploration, sequences, custom stage list)
+    challenge: ChallengeConfig | None = None  # 08C challenge and verification; None reports config_unset
 
 
 class Signal(Contract):

@@ -27,6 +27,7 @@ COVERED_BY: dict[EvidenceState, tuple[str, ...]] = {
     "transferred": ("repository",), "present": ("file",), "executed": ("process",), "remotely_invoked": ("gateway",),
 }
 GROUPS = frozenset({"sha256", "model", "version", "route"})
+TOOL_GROUPS = frozenset({"tool"})
 
 
 def anchored(pattern: str) -> str:
@@ -69,6 +70,32 @@ class ObservationRule(Contract):
         return self
 
 
+class ToolRule(Contract):
+    """12C: which agent-session rows are tool invocations and under which configured category. A resource pattern
+    may name the group `tool`; the extracted tool name is inert text, never executed or interpreted."""
+
+    id: str = Field(min_length=1)
+    source_id: str = Field(min_length=1)  # a declared agent_session source
+    tool_category: str = Field(min_length=1, max_length=60)  # operator label, e.g. "file access"
+    action_pattern: str | None = None
+    resource_pattern: str | None = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not (self.action_pattern or self.resource_pattern):
+            raise ValueError("a tool rule needs an action or resource pattern")
+        for p in (self.action_pattern, self.resource_pattern):
+            if p is not None:
+                try:
+                    re.compile(p)
+                    pl.Series([""]).str.contains(anchored(p))
+                except (re.error, pl.exceptions.PolarsError) as e:
+                    raise ValueError("invalid pattern") from e
+        if self.resource_pattern and (extra := set(re.compile(self.resource_pattern).groupindex) - TOOL_GROUPS):
+            raise ValueError(f"unknown named groups: {sorted(extra)}")
+        return self
+
+
 class ObservationMapping(Contract):
     """Versioned and approved; rules are tried in order and the first match classifies a row."""
 
@@ -78,6 +105,7 @@ class ObservationMapping(Contract):
     approved_by: str | None = None
     sources: tuple[SourceDeclaration, ...]
     rules: tuple[ObservationRule, ...]
+    tool_rules: tuple[ToolRule, ...] = ()  # 12C agent tool activity; tried in order, first match wins
 
     @model_validator(mode="after")
     def _check(self):
@@ -87,6 +115,9 @@ class ObservationMapping(Contract):
         for r in self.rules:
             if cats.get(r.source_id) != r.category:
                 raise ValueError(f"rule {r.id} does not match a declared source of category {r.category}")
+        for t in self.tool_rules:
+            if cats.get(t.source_id) != "agent_session":
+                raise ValueError(f"tool rule {t.id} does not name a declared agent_session source")
         return self
 
     @property

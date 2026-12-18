@@ -58,7 +58,6 @@ from argus.inference.errors import InferenceError
 from argus.inference.scheduler import (
     CallContext,
     Counters,
-    JobBudget,
     RouteSpend,
     UsageLedger,
     read_spend,
@@ -67,6 +66,7 @@ from argus.inference.scheduler import (
 from argus.inference.scoped import FindingDraft, open_scope
 from argus.inference.service import Inference
 from argus.jobs.binding import SourceUnavailable
+from argus.jobs.budgets import job_budget
 
 from . import runs
 from .errors import ApiError
@@ -242,7 +242,10 @@ def _inference(request: Request, conn: sqlite3.Connection) -> Inference:
 
 
 def _ledger(request: Request, job_id: str, plan: RunPlan) -> UsageLedger:
-    return UsageLedger(request.app.state.db, job_id, JobBudget.from_plan(plan))
+    """The job's inference ledger under its latest budget revision (05C)."""
+    db = request.app.state.db
+    with db.transaction() as conn:
+        return UsageLedger(db, job_id, job_budget(conn, job_id, plan))
 
 
 @router.post("/investigations/{job_id}/candidates/{cid}/review")
@@ -355,7 +358,7 @@ def inference_usage(job_id: str, conn: Conn, who: Reader) -> UsageView:
     per route: requests, input/output tokens, tool calls, model time and unmeasured responses."""
     row = load_in_scope(conn, who, "job", job_id)
     totals, routes = read_spend(conn, job_id)
-    b = JobBudget.from_plan(RunPlan.model_validate_json(row["plan_json"]))
+    b = job_budget(conn, job_id, RunPlan.model_validate_json(row["plan_json"]))
     return UsageView(job_id=job_id, totals=totals, routes=routes, budget=InferenceBudgetView(
         tokens=b.tokens, requests=b.requests,
         tokens_remaining=None if b.tokens is None else max(b.tokens - totals.tokens, 0),

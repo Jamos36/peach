@@ -167,6 +167,9 @@ export interface CaseView {
   title: string;
   owner_id: string;
   created_at: string;
+  /** 17A: "open" or a closed_* outcome (see api/cases.ts). */
+  outcome?: string;
+  outcome_at?: string | null;
 }
 
 /** UTC half-open interval [start, end). */
@@ -212,6 +215,7 @@ export interface Budgets {
   max_rows?: number | null;
   max_tokens?: number | null;
   max_elapsed_seconds?: number | null;
+  max_model_requests?: number | null;
 }
 
 export interface SingleSourceDraft {
@@ -370,6 +374,8 @@ export interface BudgetsView {
   revision: number;
   plan_hash: string;
   rows_spent: number | null;
+  tokens_spent?: number; // 07C inference ledger
+  model_requests_spent?: number;
   sources: SourceSpend[];
   revisions: BudgetRevision[];
   can_revise: boolean;
@@ -377,7 +383,7 @@ export interface BudgetsView {
 }
 
 export interface BudgetRevisionRequest {
-  budgets: Pick<Budgets, "max_queries_per_source" | "max_transfer_bytes_per_source" | "max_rows">;
+  budgets: Pick<Budgets, "max_queries_per_source" | "max_transfer_bytes_per_source" | "max_rows" | "max_tokens" | "max_model_requests">;
   reason: string;
   expected_revision: number;
 }
@@ -583,6 +589,7 @@ export async function request<T>(method: string, path: string, opts: RequestOpts
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       signal: opts.signal,
       credentials: "same-origin",
+      cache: "no-store", // 02C: record content never lands in the browser's HTTP cache
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") throw err;

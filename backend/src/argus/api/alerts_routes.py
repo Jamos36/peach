@@ -16,6 +16,7 @@ The creation route is the only path that writes an alert (Publication policy): d
 background review never call it. Production mode is gated here and again in argus.alerts.
 """
 
+import asyncio
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Callable
@@ -29,10 +30,12 @@ from argus import alerts
 from argus.alerts import AlertError, AlertView
 from argus.alerts.store import Mode, Status
 from argus.auth import Conn, Principal, load_in_scope, require
-from argus.contracts import Contract, ErrorEnvelope, EventRef, Interval, RunPlan
+from argus.commands import ParsedCommand, launch_from_event, parse_launch
+from argus.contracts import Contract, ErrorEnvelope, EventRef, Interval, RunPlan, SourceRequest
 from argus.discovery import findings as finding_store
+from argus.jobs.binding import RUN_FIELDS
 
-from . import runs
+from . import commands_routes, runs
 from .deps import require_capabilities
 from .errors import ApiError
 
@@ -57,8 +60,12 @@ class NewAlert(Contract):
     job_id: str | None = Field(default=None, max_length=128)
     evidence: tuple[EventRef, ...] = Field(default=(), max_length=50)  # run basis: required; finding: a subset
     subject_ref: str | None = Field(default=None, max_length=200)  # run basis only
-    period: Interval | None = None  # run basis only; default the run interval
+    period: Interval | None = None  # run basis only; clipped to the run interval (default: all of it)
     mode: Mode = "test"  # production must be chosen explicitly and is gated
+    # What the alert rests on. Default: this explicit analyst decision. Command indicator flags alone
+    # (encoded_command, base64_like, ...) are refused: encoding_or_obfuscation_only.
+    basis: tuple[Annotated[str, Field(min_length=1, max_length=64)], ...] = Field(
+        default=("analyst_decision",), min_length=1, max_length=10)
 
 
 class Assign(Contract):
@@ -174,10 +181,38 @@ def _from_run(conn: sqlite3.Connection, who: Principal, body: NewAlert):
         subject = plan.subject_ids[0]
     if subject is not None and plan.subject_ids and subject not in plan.subject_ids:
         raise ApiError(422, "subject_out_of_scope", "the subject is not one of this run's subjects")
-    period = body.period or plan.interval
-    if period.start < plan.interval.start or period.end > plan.interval.end:
-        raise ApiError(422, "period_out_of_scope", "the period must lie inside the run interval")
+    period = body.period or plan.interval  # clipped to the run interval; no overlap is refused
+    start, end = max(period.start, plan.interval.start), min(period.end, plan.interval.end)
+    if start >= end:
+        raise ApiError(422, "period_out_of_scope", "the period must overlap the run interval")
+    period = Interval(start=start, end=end)
     return row["case_id"], row["id"], plan, body.evidence, subject, period, None
+
+
+def _parsed_commands(request: Request, conn: sqlite3.Connection, who: Principal, job_id: str,
+                     refs: tuple[EventRef, ...]) -> list[ParsedCommand]:
+    """The evidence's process launches re-read at the source (run scope gate) and parsed in memory (11A), for the
+    command alert policy. Nothing is stored. Empty when command review is not configured; records that cannot be
+    read are skipped (the basis rule in argus.alerts still refuses flag-only bases)."""
+    cfg = commands_routes._config(request)
+    if cfg is None:
+        return []
+    parsed = []
+    for ref in refs:
+        try:
+            g = runs._gate_job(conn, request, who, job_id, ref.source_id, None, "alert.create")
+            if g.expired:
+                continue
+            adapter, subjects = runs._adapter(request, g.cfg, g.plan.subject_ids, g.plan.interval, g.plan.run_id)
+            req = SourceRequest(run_id=g.plan.run_id, source_id=ref.source_id, subject_refs=subjects,
+                                fields=RUN_FIELDS, interval=g.plan.interval)
+            event = asyncio.run(runs._bounded(adapter.evidence_lookup(ref, req))).event
+        except Exception:  # noqa: BLE001, S112 - unreadable evidence is not parsed; see docstring
+            continue
+        if event is not None and event.subject_ref in subjects and g.plan.interval.contains(event.timestamp) and (
+                record := launch_from_event(event)) is not None:
+            parsed.append(parse_launch(record, cfg.parse))
+    return parsed
 
 
 @router.post("/alerts", status_code=201)
@@ -188,11 +223,13 @@ def raise_alert(body: NewAlert, request: Request, conn: Conn, who: Creator) -> A
         raise ApiError(422, "evidence_basis_required", "give a finding or a run with selected evidence")
     case_id, job_id, plan, refs, subject, period, finding = (
         _from_finding if body.finding_id else _from_run)(conn, who, body)
+    commands = _parsed_commands(request, conn, who, job_id, tuple(refs))
     try:
         return alerts.create_manual(
             conn, request.app.state.settings, request.app.state.alert_publisher, actor=who.user_id,
             permissions=who.permissions, case_id=case_id, job_id=job_id, run_is_test=plan.test, evidence=tuple(refs),
-            period=period, subject_ref=subject, reason=body.reason, mode=body.mode, finding=finding)
+            period=period, subject_ref=subject, reason=body.reason, mode=body.mode, finding=finding,
+            basis=body.basis, commands=commands)
     except AlertError as e:
         raise _api(e) from None
 
@@ -294,7 +331,7 @@ def bulk(body: Bulk, conn: Conn, who: Reader) -> BulkResult:
     transitions or assignees are reported per alert; the others are applied."""
     need = {"assign": {"alerts.review"}, "status": {"alerts.review"}, "note": {"alerts.review", "alerts.create"}}
     if not need[body.action] & who.permissions:
-        raise ApiError(403, "forbidden", "permission required", {"permission": sorted(need[body.action])[0]})
+        raise ApiError(403, "forbidden", "permission required", {"permission": min(need[body.action])})
     results = []
     for alert_id in dict.fromkeys(body.alert_ids):
         try:

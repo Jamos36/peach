@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import re
 import shutil
+import time as clock
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -34,6 +35,7 @@ from typing import Protocol, runtime_checkable
 
 import polars as pl
 
+from argus import perf
 from argus.adapters.file_export import FieldMapping, FileExportAdapter, FileFormat, ImportBounds, stage_file
 from argus.contracts import (
     Budgets,
@@ -200,10 +202,13 @@ async def _stream(ctx: JobContext, b: SourceBinding, request: SourceRequest, win
         while True:
             if hooks.before_page is not None:
                 hooks.before_page()
+            started = clock.perf_counter_ns()
             try:
                 page = await anext(pages)
             except StopAsyncIteration:
                 break
+            finally:  # 19A: source latency per page fetch (the closing fetch included)
+                perf.observe("retrieval.page", clock.perf_counter_ns() - started, window.source_id)
             ctx.raise_if_cancelled()
             if hooks.after_page is not None:
                 hooks.after_page(page)
@@ -226,6 +231,12 @@ def _take_page(ctx: JobContext, b: SourceBinding, page: Page, window: Window, bu
         tally.truncated = True
         tally.mark(None, _S.truncated, "source_truncated")
     tally.source_coverage(page.coverage, window)
+    with perf.measure("normalize", window.source_id, rows=len(page.events)):  # 19A: frame build and validation
+        _take_events(b, page, window, buf, tally, batch_rows, reason, procs)
+
+
+def _take_events(b: SourceBinding, page: Page, window: Window, buf: WindowBuffer, tally: _Tally, batch_rows: int,
+                 reason: pl.Expr, procs: _Processes) -> None:
     for i in range(0, len(page.events), batch_rows):
         df = to_frame(page.events[i:i + batch_rows]).with_columns(reason.alias("_invalid"))
         bad = df.filter(pl.col("_invalid").is_not_null())
@@ -345,7 +356,11 @@ def retention_floor(ctx: JobContext, binding: SourceBinding, source_id: str,
     try:
         if call is None:
             ctx.spend("source_requests", 1)
-        value = call(lambda: floor(request)) if call is not None else asyncio.run(floor(request))
+        if call is not None:
+            value = call(lambda: floor(request))
+        else:
+            with perf.measure("retrieval.retention_floor", source_id):
+                value = asyncio.run(floor(request))
     except JobStop:
         raise
     except Exception as e:  # noqa: BLE001 - an unreadable floor is unknown retention
@@ -396,14 +411,17 @@ def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, wind
             continue
         budget = row_budget(ctx)
         ctx.spend("source_requests", 1)
-        scan = scan_window(ctx, binding, w, f"w{n}", batch_rows, memory_bytes, budget, quota_bytes=quota_bytes)
-        write_window(ctx, w, scan.subject_days, scan.action_days, scan.process_days)
-        ctx.record_source_contact(source_id, scan.error_code if scan.failed else None)
+        with perf.measure("window.detailed", source_id) as m:  # 19A: scan, features and commit of one window
+            scan = scan_window(ctx, binding, w, f"w{n}", batch_rows, memory_bytes, budget, quota_bytes=quota_bytes)
+            m.rows = scan.meta["events"]
+            write_window(ctx, w, scan.subject_days, scan.action_days, scan.process_days)
+            ctx.record_source_contact(source_id, scan.error_code if scan.failed else None)
+            if not scan.failed:
+                ctx.commit_window(w, scan.meta, subjects=subject_coverage(scan.subject_days))
         if scan.failed:
             failed += 1
             continue
         incomplete += scan.gaps
-        ctx.commit_window(w, scan.meta, subjects=subject_coverage(scan.subject_days))
     return failed, incomplete
 
 

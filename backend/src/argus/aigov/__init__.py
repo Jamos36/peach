@@ -9,8 +9,12 @@ Review:
     review(resolved_frame, catalog, mapping, interval, coverage, grants=, directory=, delegations=, subjects=)
     -> AIReview(evidence: AIEvidence..., summaries: AISummary per subject x model with the five states
        authorized / transferred / present / executed / remotely_invoked each observed / not_observed / unknown)
+12C (context beside the evidence; never changes a state):
+    agent_activity(resolved_frame, mapping, interval, delegations) -> AgentActivity (ToolRule matches per identity)
+    provenance_changes(snapshots, catalog_ids), exception_status(...), ai_timeline(review, subject, model)
 """
 
+from .activity import AgentActivity, AgentRollup, ToolActivity, agent_activity
 from .catalog import (
     AigovMapping,
     CatalogEntry,
@@ -21,7 +25,17 @@ from .catalog import (
     load_delegations,
     load_grants,
 )
-from .observe import STATES, EvidenceState, ObservationMapping, ObservationRule, SourceDeclaration
+from .history import (
+    CatalogSnapshot,
+    ExceptionState,
+    ExceptionStatus,
+    ProvenanceChange,
+    catalog_digest,
+    exception_status,
+    overlaps,
+    provenance_changes,
+)
+from .observe import STATES, EvidenceState, ObservationMapping, ObservationRule, SourceDeclaration, ToolRule
 from .review import (
     AIEvidence,
     AIReview,
@@ -32,10 +46,43 @@ from .review import (
     ReviewCounts,
     review,
 )
+from .timeline import AITimeline, ai_timeline
 
 __all__ = [
-    "STATES", "AIEvidence", "AIReview", "AISummary", "AigovMapping", "CatalogEntry", "DelegationRecord",
-    "EvidenceProvenance", "EvidenceState", "GrantRecord", "ModelCatalog", "ModelRef", "ObservationMapping",
-    "ObservationRule", "Observed", "ReviewCounts", "SourceDeclaration", "load_catalog", "load_delegations",
-    "load_grants", "review",
+    "STATES",
+    "AIEvidence",
+    "AIReview",
+    "AISummary",
+    "AITimeline",
+    "AgentActivity",
+    "AgentRollup",
+    "AigovMapping",
+    "CatalogEntry",
+    "CatalogSnapshot",
+    "DelegationRecord",
+    "EvidenceProvenance",
+    "EvidenceState",
+    "ExceptionState",
+    "ExceptionStatus",
+    "GrantRecord",
+    "ModelCatalog",
+    "ModelRef",
+    "ObservationMapping",
+    "ObservationRule",
+    "Observed",
+    "ProvenanceChange",
+    "ReviewCounts",
+    "SourceDeclaration",
+    "ToolActivity",
+    "ToolRule",
+    "agent_activity",
+    "ai_timeline",
+    "catalog_digest",
+    "exception_status",
+    "load_catalog",
+    "load_delegations",
+    "load_grants",
+    "overlaps",
+    "provenance_changes",
+    "review",
 ]

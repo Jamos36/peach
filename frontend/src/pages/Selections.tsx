@@ -15,6 +15,7 @@ import {
 import { DataTable, type Column } from "../components/DataTable";
 import { Result, useLoad, type Load } from "../components/Load";
 import { Chip, EmptyState, ErrorText, Page } from "../components/ui";
+import { ListControls, matchesListFilters, useListFilters } from "../workspace/ListControls";
 import { BUDGET_FIELDS, formatUtc, utcInterval, type BudgetKey } from "./investigationForm";
 import {
   INPUT_MODES,
@@ -483,6 +484,7 @@ function parseBudgets(text: Record<BudgetKey, string>): Budgets | null {
 
 export function SelectionsList() {
   const [load, retry] = useLoad(api.selections);
+  const [filters, patch, apply] = useListFilters();
   const columns: Column<Selection>[] = [
     { key: "created", header: "Created (UTC)", value: (r) => r.created_at, render: (r) => <span className="nowrap">{formatUtc(r.created_at)}</span> },
     { key: "method", header: "Method", value: (r) => METHOD_LABEL[r.method], render: (r) => (
@@ -500,9 +502,14 @@ export function SelectionsList() {
             <p>Recorded subject lists, samples and external alert drafts. Start one from <Link to="/investigations/new">New Investigation</Link>.</p>
           </EmptyState>
         ) : (
-          <DataTable caption="Selections" columns={columns} rows={rows} rowKey={(r) => r.selection_id}
-                     initialSort={{ key: "created", dir: "descending" }} filterLabel="Filter selections"
-                     empty={<p>No selections.</p>} />
+          <>
+            <ListControls list="selections" filters={filters} onChange={patch} onApply={apply}
+                          statuses={Object.entries(STATUS_LABEL).map(([value, label]) => ({ value, label }))} />
+            <DataTable caption="Selections" columns={columns} rows={rows.filter((r) => matchesListFilters(filters, r.case_id, r.status))}
+                       rowKey={(r) => r.selection_id} initialSort={{ key: "created", dir: "descending" }} filterLabel="Filter selections"
+                       filter={filters.text ?? ""} onFilterChange={(t) => patch({ text: t || undefined })}
+                       empty={<p>No selections match these filters.</p>} />
+          </>
         )}
       </Result>
     </Page>

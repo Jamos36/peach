@@ -50,6 +50,7 @@ from typing import Protocol, TypeVar, runtime_checkable
 
 import polars as pl
 
+from argus import perf
 from argus.contracts import (
     AggregateRequest,
     AggregateResult,
@@ -282,13 +283,15 @@ class _Source:
         self.throttle.wait()
         self.ctx.spend(self.q_name, 1)
 
-    def _call(self, make: Callable[[], Awaitable[T]], size: Callable[[T], int]) -> T:
+    def _call(self, make: Callable[[], Awaitable[T]], size: Callable[[T], int],
+              stage: str = "retrieval.call") -> T:
         retries = self.binding.throttle.max_retries if self.binding.throttle else 0
         for attempt in itertools.count():
             self.ctx.raise_if_cancelled()
             self._query()
             try:
-                result = asyncio.run(make())
+                with perf.measure(stage, self.source_id):  # 19A: source latency of one call
+                    result = asyncio.run(make())
             except JobStop:
                 raise
             except Exception as e:
@@ -311,7 +314,7 @@ class _Source:
             return None
         snap = self.snap
         try:
-            return self._call(lambda: snap(self._request(iv)), lambda m: len(m or ""))
+            return self._call(lambda: snap(self._request(iv)), lambda m: len(m or ""), "retrieval.snapshot")
         except JobStop:
             raise
         except Exception as e:  # noqa: BLE001 - an unreadable marker is an unknown snapshot
@@ -331,7 +334,8 @@ class _Source:
         if gaps and not self.exhausted:
             try:
                 self.floor = retention_floor(self.ctx, self.binding, self.source_id,
-                                             lambda make: self._call(make, lambda v: 0))
+                                             lambda make: self._call(make, lambda v: 0,
+                                                                     "retrieval.retention_floor"))
             except SourceBudgetExhausted as e:
                 self.exhausted = e.budget
         for i, gap in enumerate(gaps):
@@ -378,7 +382,8 @@ class _Source:
         marker = self._marker(gap) if taken else None  # before the aggregate read
         request = AggregateRequest(**self._request(gap).model_dump(), group_by=("subject_ref",), bucket="day")
         try:
-            result = self._call(lambda: b.adapter.aggregate(request), lambda r: len(r.model_dump_json()))
+            result = self._call(lambda: b.adapter.aggregate(request), lambda r: len(r.model_dump_json()),
+                                "retrieval.aggregate")
         except JobStop:
             raise
         except Exception as e:  # noqa: BLE001 - fall back to a detailed scan, reason recorded
@@ -404,7 +409,8 @@ class _Source:
                 left_over.append(pw)
                 continue
             try:
-                self._execute(n, pw)
+                with perf.measure(f"window.{pw.method}", self.source_id):  # 19A: one window, end to end
+                    self._execute(n, pw)
             except SourceBudgetExhausted as e:
                 self.exhausted = e.budget
                 left_over.append(pw)

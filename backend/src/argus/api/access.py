@@ -83,6 +83,8 @@ class CaseView(Contract):
     title: str
     owner_id: str
     created_at: UtcDatetime
+    outcome: str = "open"  # 17A: open or a closed_* outcome
+    outcome_at: UtcDatetime | None = None
 
 
 def _user(conn: sqlite3.Connection, user_id: str) -> UserView:
@@ -188,7 +190,7 @@ def add_user(body: NewUser, conn: Conn, who: Annotated[Principal, Depends(requir
     return _user(conn, user_id)
 
 
-# Cases (membership management arrives with 17A) ------------------------------------------------------------
+# Cases (membership, outcome, notes and preservation: cases_routes) -------------------------------------
 
 @router.post("/cases", status_code=201)
 def new_case(body: NewCase, conn: Conn, who: Annotated[Principal, Depends(require("cases.write"))]) -> CaseView:
@@ -199,7 +201,8 @@ def new_case(body: NewCase, conn: Conn, who: Annotated[Principal, Depends(requir
 
 @router.get("/cases")
 def my_cases(conn: Conn, who: Annotated[Principal, Depends(require("cases.read"))]) -> list[CaseView]:
-    return [CaseView(case_id=r["id"], title=r["title"], owner_id=r["owner_id"], created_at=r["created_at"])
+    return [CaseView(case_id=r["id"], title=r["title"], owner_id=r["owner_id"], created_at=r["created_at"],
+                     outcome=r["outcome"], outcome_at=r["outcome_at"])
             for r in list_cases(conn, who.user_id)]
 
 

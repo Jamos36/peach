@@ -11,6 +11,7 @@ import {
 import { useLoad, Result, type Load } from "../components/Load";
 import { Chip, EmptyState, ErrorText, Page, SetupActions } from "../components/ui";
 import { investigationBlocker, useModules } from "../modules";
+import { readPref, writePref } from "../workspace/storage";
 import { MultiSubjectForm } from "./Selections";
 import {
   BUDGET_FIELDS,
@@ -41,15 +42,10 @@ export function NewInvestigation() {
   );
 }
 
-const MODE_KEY = "argus.newInvestigation.mode";
 type FormMode = "guided" | "quick";
 
 function storedMode(): FormMode {
-  try {
-    return localStorage.getItem(MODE_KEY) === "guided" ? "guided" : "quick";
-  } catch {
-    return "quick";
-  }
+  return readPref("argus.newInvestigation.mode") === "guided" ? "guided" : "quick";
 }
 
 function SubjectModes() {
@@ -57,11 +53,7 @@ function SubjectModes() {
   const [form, setForm] = useState<FormMode>(storedMode);
   function chooseForm(next: FormMode) {
     setForm(next);
-    try {
-      localStorage.setItem(MODE_KEY, next);
-    } catch {
-      // preference only; nothing to do when storage is unavailable
-    }
+    writePref("argus.newInvestigation.mode", next);
   }
   return (
     <>

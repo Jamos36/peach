@@ -2,6 +2,7 @@
 production alerts in the local queue and sends nothing anywhere. A future publisher (15C) plugs in here and is
 reached only through `publish`, which refuses anything but an authorized production alert."""
 
+from collections.abc import Callable
 from typing import Protocol
 
 from argus.settings import Settings
@@ -23,8 +24,14 @@ class PublicationRefused(RuntimeError):
     pass
 
 
-def publish(settings: Settings, publisher: AlertPublisher, alert) -> None:
-    """Second gate in front of every publisher: test-mode alerts and a disabled deployment never get through."""
+def publish(settings: Settings, publisher: AlertPublisher, alert,
+            rule_check: Callable[[str, str], bool] | None = None) -> None:
+    """Second gate in front of every publisher: test-mode alerts and a disabled deployment never get through.
+    A rule-originated alert (rule_ref set) also needs `rule_check(rule_ref, mode)` to pass; that check is
+    argus.rules.guard.rule_check (may_publish_rule), and without it rule alerts are always refused."""
     if alert.mode != "production" or not settings.alerts_production_enabled:
         raise PublicationRefused("only authorized production alerts are published")
+    rule_ref = getattr(alert, "rule_ref", None)
+    if rule_ref is not None and (rule_check is None or not rule_check(rule_ref, alert.mode)):
+        raise PublicationRefused("a rule alert needs an approved rollout of its exact revision")
     publisher.publish(alert)

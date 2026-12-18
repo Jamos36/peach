@@ -21,6 +21,7 @@ from .store import (
     NoteView,
     add_note,
     assign,
+    command_block,
     create_manual,
     get,
     list_for_user,
@@ -30,5 +31,5 @@ from .store import (
 )
 
 __all__ = ["CLOSED", "STATUSES", "TRANSITIONS", "AlertError", "AlertPublisher", "AlertView", "LocalOnlyPublisher",
-           "NoteView", "add_note", "assign", "create_manual", "get", "list_for_user", "production_block", "publish",
-           "reviewers", "set_status"]
+           "NoteView", "add_note", "assign", "command_block", "create_manual", "get", "list_for_user",
+           "production_block", "publish", "reviewers", "set_status"]

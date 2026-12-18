@@ -110,13 +110,3 @@ def cancel(job_id: str, response: Response, conn: Conn, who: Writer) -> Investig
     return to_investigation(row)
 
 
-@router.get("/evidence/{evidence_id}")
-def evidence(evidence_id: str, conn: Conn, who: Annotated[Principal, Depends(require("evidence.read"))]) -> None:
-    load_in_scope(conn, who, "evidence", evidence_id)
-    raise ApiError(501, "not_implemented", "evidence retrieval is not implemented yet")
-
-
-@router.get("/exports/{export_id}")
-def export(export_id: str, conn: Conn, who: Annotated[Principal, Depends(require("exports.read"))]) -> None:
-    load_in_scope(conn, who, "export", export_id)
-    raise ApiError(501, "not_implemented", "export retrieval is not implemented yet")

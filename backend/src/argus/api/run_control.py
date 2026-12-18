@@ -16,7 +16,9 @@ its total is the run's measured window total, or null while the planner has not 
 written without subject detail are counted, never attributed to a subject.
 
 Budget revisions never edit the frozen plan or its config_hash and never reset spent counters; the worker
-applies the latest revision when it next starts the job (argus.jobs.budgets).
+applies the latest revision when it next starts the job (argus.jobs.budgets). Revisable: rows, queries and
+transfer bytes per source, and the 07C inference budgets (max_tokens, max_model_requests; spent = the job's
+inference ledger). Analyst-triggered model calls read the latest revision through argus.jobs.budgets.job_budget.
 """
 
 import sqlite3
@@ -38,6 +40,7 @@ from argus.contracts import (
     UtcDatetime,
 )
 from argus.db import audit, now_utc, ts
+from argus.inference.scheduler import read_spend
 from argus.jobs import get_job, set_state
 from argus.jobs.budgets import effective_budgets
 
@@ -272,6 +275,8 @@ class BudgetsView(Contract):
     revision: int  # 0: no revision
     plan_hash: str
     rows_spent: int | None  # None: never counted for this job
+    tokens_spent: int  # 07C ledger, every attempt (0: no model call yet)
+    model_requests_spent: int
     sources: tuple[SourceSpend, ...]
     revisions: tuple[BudgetRevision, ...]
     can_revise: bool
@@ -282,6 +287,8 @@ class BudgetChange(Contract):
     max_queries_per_source: NonNegativeInt | None = None
     max_transfer_bytes_per_source: NonNegativeInt | None = None
     max_rows: NonNegativeInt | None = None
+    max_tokens: NonNegativeInt | None = None  # 07C inference: measured input + output tokens
+    max_model_requests: NonNegativeInt | None = None  # 07C inference: model requests
 
 
 class BudgetRevisionRequest(Contract):
@@ -297,6 +304,7 @@ def _revisable(state: JobState) -> bool:
 def _budgets_view(conn: sqlite3.Connection, row: sqlite3.Row) -> BudgetsView:
     plan = RunPlan.model_validate_json(row["plan_json"])
     usage = dict(conn.execute("SELECT name, amount FROM job_usage WHERE job_id = ?", (row["id"],)).fetchall())
+    inference = read_spend(conn, row["id"])[0]
     revisions = tuple(BudgetRevision(revision=r["revision"], budgets=Budgets.model_validate_json(r["budgets_json"]),
                                      actor=r["username"] or r["actor"], reason=r["reason"], created_at=r["created_at"])
                       for r in conn.execute("SELECT b.*, u.username FROM budget_revisions b LEFT JOIN users u "
@@ -305,7 +313,8 @@ def _budgets_view(conn: sqlite3.Connection, row: sqlite3.Row) -> BudgetsView:
     return BudgetsView(
         job_id=row["id"], state=row["state"], original=plan.budgets,
         current=effective_budgets(conn, row["id"], plan), revision=revisions[-1].revision if revisions else 0,
-        plan_hash=row["plan_hash"], rows_spent=usage.get("rows"),
+        plan_hash=row["plan_hash"], rows_spent=usage.get("rows"), tokens_spent=inference.tokens,
+        model_requests_spent=inference.requests,
         sources=tuple(SourceSpend(source_id=src, queries=usage.get(f"source{i}_queries"),
                                   transfer_bytes=usage.get(f"source{i}_transfer_bytes"))
                       for i, src in enumerate(plan.source_ids)),
@@ -333,7 +342,8 @@ def revise_budgets(job_id: str, body: BudgetRevisionRequest, conn: Conn, who: Wr
                        {"revision": view.revision})
     spent = {"max_rows": view.rows_spent,
              "max_queries_per_source": max((s.queries or 0 for s in view.sources), default=0),
-             "max_transfer_bytes_per_source": max((s.transfer_bytes or 0 for s in view.sources), default=0)}
+             "max_transfer_bytes_per_source": max((s.transfer_bytes or 0 for s in view.sources), default=0),
+             "max_tokens": view.tokens_spent, "max_model_requests": view.model_requests_spent}
     current = view.current.model_dump()
     changes = {k: v for k, v in body.budgets.model_dump().items() if v is not None and v != current[k]}
     if not changes:

@@ -20,7 +20,7 @@ from argus.inference.scheduler import INTERACTIVE, CallContext
 from argus.inference.service import Inference, Limits, Usage
 
 from .model import ParsedCommand, RefKind, TokenKind
-from .review import SummaryConfig, split_option, shape
+from .review import SummaryConfig, shape, split_option
 
 TASK = "commands.summary"
 PROMPT_VERSION = "commands.summary/1"

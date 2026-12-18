@@ -49,6 +49,9 @@ MANIFESTS: tuple[ModuleManifest, ...] = (
     _m("graph", "argus.graph", {"graph.relationships"}, ("relationship analysis",), ("/graph",),
        requires={"correlation.history"}),
     _m("alerts", "argus.alerts", {"alerts.manual"}, ("manual alerts",), ("/alerts",)),
+    # Versioned detection rules (15B): replay and shadow read stored analytics outputs; never publish.
+    _m("rules", "argus.rules", {"rules.versioned"}, ("detection rules", "rule replay and shadow evaluation"),
+       ("/rules",), requires={"analytics.baseline"}),
     _m("assistant", "argus.assistant", {"assistant.chat"}, ("conversational investigation",), ("/assistant",),
        requires={"inference.model"}),
     _m("reports", "argus.reports", {"reports.render"}, ("case reports",), ("/reports",)),

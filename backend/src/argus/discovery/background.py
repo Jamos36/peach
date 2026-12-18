@@ -23,6 +23,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from argus import perf
 from argus.analytics import Deviation
 from argus.analytics.store import load as load_analytics
 from argus.analytics.store import query_changes
@@ -218,9 +219,10 @@ def with_review(runner: Runner, db: Database, settings: Settings, *, config: Cal
                                   job_id=ctx.job_id)
 
         try:
-            result = run_for_job(sched, ctx.job_id, lambda: ctx.cancelled,
-                                 lambda: review_job(db, ctx.job_id, cfg, svc, opener, call, explore),
-                                 poll_seconds=poll)
+            with perf.measure("discovery.review"):  # 19A: background review pass (model calls timed separately)
+                result = run_for_job(sched, ctx.job_id, lambda: ctx.cancelled,
+                                     lambda: review_job(db, ctx.job_id, cfg, svc, opener, call, explore),
+                                     poll_seconds=poll)
         except InferenceBudgetExhausted:
             raise BudgetExhausted("inference_budget_exhausted") from None
         except TRANSIENT as e:

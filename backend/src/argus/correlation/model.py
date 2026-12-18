@@ -131,7 +131,7 @@ class CoOccurrence(Contract):
 
 
 class Anchor(Contract):
-    kind: Literal["event", "candidate", "finding"]
+    kind: Literal["event", "candidate", "finding", "change_point"]  # change_point: 09B drill (subject, change day)
     id: str | None = None
     subject_id: str | None = None
     period: Interval

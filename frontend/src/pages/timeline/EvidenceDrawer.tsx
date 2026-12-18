@@ -7,14 +7,17 @@ import {
   analysis, safeHttpUrl, type CandidateView, type DispositionState, type EventRef, type EvidenceStatus, type EvidenceView,
   type FindingView, type Level,
 } from "../../api/analysis";
-import { describeError, type EventRow, type SourceLink } from "../../api/client";
+import { describeError, type EventRow, type Interval, type SourceLink } from "../../api/client";
 import { Result, useLoad } from "../../components/Load";
 import { Chip, ErrorText } from "../../components/ui";
+import { isAvailable, useModules } from "../../modules";
+import { RaiseAlert } from "../RaiseAlert";
+import { DeepReviewToggle } from "../review/DeepReviewToggle";
 import { periodText, refText } from "./RankedPeriods";
 
 export type DrawerTarget =
   | { kind: "window"; days: string[]; candidate: CandidateView | null; label: string }
-  | { kind: "citation"; refs: EventRef[]; candidate: CandidateView; label: string };
+  | { kind: "citation"; refs: EventRef[]; candidate: CandidateView | null; label: string; lookupOnOpen?: boolean };
 
 const refKey = (r: EventRef) => `${r.source_id}|${r.raw_locator ?? ""}|${r.source_event_id ?? ""}`;
 const toRef = (l: SourceLink): EventRef => ({ source_id: l.source_id, source_event_id: l.source_event_id, raw_locator: l.raw_locator });
@@ -57,8 +60,8 @@ export function eventSummary(e: EventRow): string {
   return [e.timestamp.replace("T", " ").replace(/(\.\d+)?(\+00:00|Z)$/, ""), e.action, e.resource, e.outcome].filter(Boolean).join(" · ");
 }
 
-function Lookup({ jobId, refValue }: { jobId: string; refValue: EventRef }) {
-  const [state, setState] = useState<{ busy: boolean; view?: EvidenceView; failure?: ReturnType<typeof describeError> }>({ busy: false });
+function Lookup({ jobId, refValue, auto = false }: { jobId: string; refValue: EventRef; auto?: boolean }) {
+  const [state, setState] = useState<{ busy: boolean; view?: EvidenceView; failure?: ReturnType<typeof describeError> }>({ busy: auto });
   async function run() {
     setState({ busy: true });
     try {
@@ -67,6 +70,9 @@ function Lookup({ jobId, refValue }: { jobId: string; refValue: EventRef }) {
       setState({ busy: false, failure: describeError(err) });
     }
   }
+  useEffect(() => {
+    if (auto) void run();
+  }, []); // once, when the drawer opens for a citation
   if (state.view)
     return (
       <span className="chip-row">
@@ -80,6 +86,15 @@ function Lookup({ jobId, refValue }: { jobId: string; refValue: EventRef }) {
       {state.failure && <span className="error-text"><ErrorText error={state.failure} /></span>}
     </span>
   );
+}
+
+/** UTC days of a window target as one period (the server clips it to the run interval). */
+export function daysPeriod(target: DrawerTarget): Interval | undefined {
+  if (target.kind !== "window" || target.days.length === 0) return undefined;
+  const sorted = [...target.days].sort();
+  const end = new Date(`${sorted.at(-1)}T00:00:00Z`);
+  end.setUTCDate(end.getUTCDate() + 1);
+  return { start: `${sorted[0]}T00:00:00Z`, end: end.toISOString() };
 }
 
 export function EvidenceDrawer({ jobId, sources, target, onClose }: {
@@ -96,7 +111,8 @@ export function EvidenceDrawer({ jobId, sources, target, onClose }: {
       else next.set(refKey(r), r);
       return next;
     });
-  const selectable = target.candidate !== null;
+  const alertsOn = isAvailable(useModules(), "alerts");
+  const selectable = target.candidate !== null || alertsOn;
 
   return (
     <aside className="drawer" aria-labelledby={headingId} onKeyDown={(e) => e.key === "Escape" && onClose()}>
@@ -106,23 +122,28 @@ export function EvidenceDrawer({ jobId, sources, target, onClose }: {
       </div>
       <p className="hint">Read live from the source within the run's approved scope; events are not stored. Links open the record in its own system.</p>
       {target.kind === "window"
-        ? <WindowEvents jobId={jobId} sources={sources} days={target.days} chosen={chosen} onToggle={selectable ? toggle : null} />
+        ? <WindowEvents jobId={jobId} sources={sources} days={target.days} chosen={chosen} onToggle={selectable ? toggle : null}
+                        forFinding={target.candidate !== null} />
         : (
           <ul className="evidence-list" aria-label="Cited events">
             {target.refs.map((r) => (
               <li key={refKey(r)}>
-                <code>{r.source_id}</code> <code>{refText(r)}</code> <Lookup jobId={jobId} refValue={r} />
+                <code>{r.source_id}</code> <code>{refText(r)}</code> <Lookup jobId={jobId} refValue={r} auto={target.lookupOnOpen} />
               </li>
             ))}
           </ul>
         )}
       {target.candidate && <KeepFinding jobId={jobId} cv={target.candidate} chosen={[...chosen.values()]} />}
+      {target.candidate && <DeepReviewToggle jobId={jobId} cv={target.candidate} cited={target.kind === "citation" ? target.refs : []} />}
+      <RaiseAlert basis={{ kind: "run", jobId, period: target.candidate?.candidate.period ?? daysPeriod(target) }}
+                  refs={target.kind === "citation" ? target.refs : [...chosen.values()]} label={target.label} />
     </aside>
   );
 }
 
-function WindowEvents({ jobId, sources, days, chosen, onToggle }: {
+function WindowEvents({ jobId, sources, days, chosen, onToggle, forFinding }: {
   jobId: string; sources: string[]; days: string[]; chosen: Map<string, EventRef>; onToggle: ((r: EventRef) => void) | null;
+  forFinding: boolean;
 }) {
   const [source, setSource] = useState(sources[0] ?? "");
   const [day, setDay] = useState(days[0] ?? "");
@@ -165,7 +186,7 @@ function WindowEvents({ jobId, sources, days, chosen, onToggle }: {
                   return (
                     <li key={k}>
                       {onToggle && (
-                        <input type="checkbox" aria-label={`Use ${refText(r)} as finding evidence`} checked={chosen.has(k)}
+                        <input type="checkbox" aria-label={`Use ${refText(r)} as ${forFinding ? "finding" : "alert"} evidence`} checked={chosen.has(k)}
                                onChange={() => onToggle(r)} />
                       )}
                       <span className="tabular">{eventSummary(e)}</span>

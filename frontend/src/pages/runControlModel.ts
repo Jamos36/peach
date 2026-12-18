@@ -6,17 +6,23 @@ export const REVISABLE = [
   { key: "max_rows", label: "Max rows", spent: "rows read across the run" },
   { key: "max_queries_per_source", label: "Max queries per source", spent: "source calls, per source" },
   { key: "max_transfer_bytes_per_source", label: "Max transfer bytes per source", spent: "measured result bytes, per source" },
+  { key: "max_tokens", label: "Max model tokens", spent: "measured input and output tokens, every model call" },
+  { key: "max_model_requests", label: "Max model requests", spent: "model requests, every attempt" },
 ] as const;
 
 export type RevKey = (typeof REVISABLE)[number]["key"];
 export type RevValues = Record<RevKey, string>;
 export type RevErrors = Partial<Record<RevKey | "reason" | "form", string>>;
 
-export const emptyRevision = (): RevValues => ({ max_rows: "", max_queries_per_source: "", max_transfer_bytes_per_source: "" });
+export const emptyRevision = (): RevValues => ({
+  max_rows: "", max_queries_per_source: "", max_transfer_bytes_per_source: "", max_tokens: "", max_model_requests: "",
+});
 
 /** Highest measured spend for a budget; null when the run kind never counted it. */
 export function spentFor(view: BudgetsView, key: RevKey): number | null {
   if (key === "max_rows") return view.rows_spent;
+  if (key === "max_tokens") return view.tokens_spent ?? null;
+  if (key === "max_model_requests") return view.model_requests_spent ?? null;
   const vals = view.sources.map((s) => (key === "max_queries_per_source" ? s.queries : s.transfer_bytes)).filter((v): v is number => v !== null);
   return vals.length ? Math.max(...vals) : null;
 }

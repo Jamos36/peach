@@ -20,6 +20,9 @@ class Budgets(Contract):
     max_rows: NonNegativeInt | None = None
     max_tokens: NonNegativeInt | None = None
     max_elapsed_seconds: NonNegativeFloat | None = None
+    # Model requests (07C ledger). Left out of the plan hash while unset, so plans written before this field
+    # keep their config_hash.
+    max_model_requests: NonNegativeInt | None = None
 
 
 class Retention(Contract):
@@ -51,7 +54,11 @@ class RunPlan(Contract):
 
     @model_validator(mode="after")
     def _hash(self) -> "RunPlan":
-        exclude = {"run_id", "config_hash"} | (set() if self.subject_ids else {"subject_ids"})
+        exclude: dict = {"run_id": True, "config_hash": True}
+        if not self.subject_ids:
+            exclude["subject_ids"] = True
+        if self.budgets.max_model_requests is None:
+            exclude["budgets"] = {"max_model_requests"}
         expected = config_hash(self.model_dump(mode="json", exclude=exclude))
         if self.config_hash and self.config_hash != expected:
             raise ValueError("config_hash does not match plan content")

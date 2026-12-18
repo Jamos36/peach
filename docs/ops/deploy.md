@@ -71,6 +71,12 @@ The worker enforces its own quotas inside that bound: `ARGUS_SCRATCH_QUOTA_BYTES
 `ARGUS_SCRATCH_TOTAL_BYTES` (all jobs). Both are site budgets with no shipped default; compose refuses to
 start without them, and the worker leaves scratch-using jobs paused (`scratch_quota_unset`) while unset.
 
+Security settings (secret files and rotation, internal CA, egress allowlist syntax, proxies, sign-in, role
+matrix, failure codes): `docs/ops/security_configuration.md`. Compose sets `ARGUS_ALERTS_PRODUCTION_ENABLED:
+"false"` explicitly (D-014) and passes `ARGUS_EGRESS_ALLOWLIST` / `ARGUS_EGRESS_HTTP_ALLOWLIST` from the host
+environment (default `[]`, deny all). `ARGUS_CA_BUNDLE` is a commented line: put the PEM in `config/` and uncomment;
+leave it unset rather than empty.
+
 ## 3. Run
 
 ```bash
@@ -117,6 +123,7 @@ Three layers, all deny by default:
 1. Application: every adapter and model client goes through the `ARGUS_EGRESS_ALLOWLIST` (empty = deny all).
    List exact internal hosts there (JSON list), optionally with a port (`"search.corp.internal:9200"`); an entry
    without a port allows any port on that host. TLS trusts `ARGUS_CA_BUNDLE` (the internal CA) when set.
+   `HTTP(S)_PROXY` variables are ignored by design; full syntax and proxy notes in `security_configuration.md`.
 2. Container network: the compose bridge `argus0` has NAT disabled, so container traffic cannot reach any
    network beyond the host by default, while published ports keep working. (`internal: true` is not used:
    Docker does not publish ports for containers attached only to an internal network.)

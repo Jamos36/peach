@@ -46,7 +46,8 @@ _SCRYPT = {"n": 2**14, "r": 8, "p": 5}
 
 # Case-bound object kinds: table holding the object and its case_id column.
 SCOPED_TABLES = {"job": "jobs", "evidence": "retained_evidence", "export": "exports", "finding": "findings",
-                 "case": "cases", "scope": "scopes", "selection": "selections", "alert": "alerts"}
+                 "case": "cases", "scope": "scopes", "selection": "selections", "alert": "alerts",
+                 "preservation": "preservation_requests", "report": "report_versions"}
 
 
 # Passwords -------------------------------------------------------------------------------------------------
@@ -185,13 +186,21 @@ def principal_for_token(conn: sqlite3.Connection, token: str, now: datetime | No
     row = conn.execute("SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id "
                        "WHERE s.token_hash = ? AND s.expires_at > ?",
                        (_token_hash(token), ts(now or now_utc()))).fetchone()
-    if not row:
-        return None
+    return _principal(conn, row["id"], row["username"]) if row else None
+
+
+def principal_for_user(conn: sqlite3.Connection, user_id: str) -> Principal | None:
+    """The account's current grants, for acting under another user's authority (a preservation request is read
+    under its requester's case access). Never a substitute for request authentication."""
+    row = conn.execute("SELECT id, username FROM users WHERE id = ?", (user_id,)).fetchone()
+    return _principal(conn, row["id"], row["username"]) if row else None
+
+
+def _principal(conn: sqlite3.Connection, user_id: str, username: str) -> Principal:
     grants = conn.execute("SELECT ur.role, rp.permission FROM user_roles ur "
                           "LEFT JOIN role_permissions rp ON rp.role = ur.role WHERE ur.user_id = ?",
-                          (row["id"],)).fetchall()
-    return Principal(row["id"], row["username"], frozenset(g[0] for g in grants),
-                     frozenset(g[1] for g in grants if g[1]))
+                          (user_id,)).fetchall()
+    return Principal(user_id, username, frozenset(g[0] for g in grants), frozenset(g[1] for g in grants if g[1]))
 
 
 # FastAPI dependencies --------------------------------------------------------------------------------------

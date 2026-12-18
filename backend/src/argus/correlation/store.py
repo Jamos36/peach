@@ -44,3 +44,10 @@ def links_of(conn: sqlite3.Connection, job_id: str, ref: EventRef
                     seen.add(pair)
                     out.append((lk, a, b))
     return out
+
+
+def load_all(conn: sqlite3.Connection, job_id: str) -> list[Correlation]:
+    """Every live stored summary of the job, oldest first."""
+    cond, args = _live(job_id)
+    return [Correlation.model_validate_json(raw) for (raw,) in conn.execute(
+        f"SELECT record_json FROM correlation_summaries WHERE {cond} ORDER BY computed_at, summary_key", args)]

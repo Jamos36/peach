@@ -21,6 +21,7 @@ from collections.abc import Callable, Sequence
 from datetime import date, timedelta
 from typing import Literal
 
+from argus import perf
 from argus.contracts import Contract
 from argus.db import Database, now_utc, retention_expiry, ts
 from argus.pipeline import read_features
@@ -157,7 +158,8 @@ def with_analysis(runner: Runner, config: Callable[[], AnalyticsConfig | None], 
     def run(ctx: JobContext) -> Outcome:
         outcome = runner.run(ctx)
         try:
-            analyze(ctx, config(), db, inputs() if inputs else None)
+            with perf.measure("analytics"):  # 19A: analysis time of the job
+                analyze(ctx, config(), db, inputs() if inputs else None)
         except JobStop:
             raise
         except Exception as e:  # noqa: BLE001 - recorded by type name; counts already committed stay valid

@@ -6,5 +6,6 @@ export default defineConfig({
   plugins: [react()],
   server: { proxy: { "/api": "http://127.0.0.1:8000" } },
   build: { outDir: "dist", sourcemap: false },
-  test: { environment: "jsdom", setupFiles: ["src/test/setup.ts"], restoreMocks: true },
+  // css.include: the theme contrast test reads the real token values from styles.css (?raw).
+  test: { environment: "jsdom", setupFiles: ["src/test/setup.ts"], restoreMocks: true, css: { include: [/styles\.css/] } },
 });

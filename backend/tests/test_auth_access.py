@@ -53,8 +53,9 @@ def test_member_reaches_job_evidence_and_export_by_id(world):
     c, h = world["client"], world["h"]["a"]
     job, evidence, export = (c.get(p, headers=h) for p in _objects(world))
     assert job.status_code == 200 and job.json()["case_id"] == world["case"]
-    assert evidence.status_code == 501 and evidence.json()["code"] == "not_implemented"
-    assert export.status_code == 501 and export.json()["code"] == "not_implemented"
+    assert evidence.status_code == 200 and evidence.json()["evidence_id"] == "ev-1"  # 17A retained evidence view
+    assert evidence.json()["integrity"]["intact"] is False  # no sha256 was recorded for this row
+    assert export.status_code == 410 and export.json()["code"] == "export_unavailable"  # no report version
 
 
 def test_non_member_gets_404_indistinguishable_from_missing(world):
@@ -76,7 +77,7 @@ def test_denials_are_audited_without_payload(world):
     b = world["ids"]["b"]
     assert [tuple(r) for r in rows] == [(b, "read", "job", world["job"], "denied"),
                                         (b, "read", "evidence", "ev-1", "denied"),
-                                        (b, "read", "export", "ex-1", "denied")]
+                                        (b, "export.download", "export", "ex-1", "denied")]
 
 
 def test_non_member_cannot_list_transition_or_create_in_case(world):

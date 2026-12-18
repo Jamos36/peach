@@ -5,6 +5,7 @@ are rows in `budget_revisions`, and the worker applies the latest one when it st
 import sqlite3
 
 from argus.contracts import Budgets, RunPlan
+from argus.inference.scheduler import JobBudget
 
 
 def latest_revision(conn: sqlite3.Connection, job_id: str) -> sqlite3.Row | None:
@@ -23,3 +24,8 @@ def effective_plan(conn: sqlite3.Connection, job_id: str, plan: RunPlan) -> RunP
     if row is None:
         return plan
     return plan.model_copy(update={"budgets": Budgets.model_validate_json(row["budgets_json"])})
+
+
+def job_budget(conn: sqlite3.Connection, job_id: str, plan: RunPlan) -> JobBudget:
+    """The 07C inference budget of a job under its latest revision (tokens and model requests)."""
+    return JobBudget.from_plan(effective_plan(conn, job_id, plan))

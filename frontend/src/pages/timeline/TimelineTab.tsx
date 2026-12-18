@@ -1,20 +1,26 @@
-// Timeline tab (10A): one subject's daily tracks, overlays, ranked periods and the evidence drawer.
+// Timeline tab: the multi-resolution explorer per run subject (10B) and the daily detail with ranked periods and
+// the evidence drawer (10A).
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   analysis, type CandidatesView, type CandidateView, type ChangePoint, type ChangesView, type Deviation, type DeviationsView,
   type EventRef, type ReviewView, type TimelineDay, type TimelineView,
 } from "../../api/analysis";
-import { describeError, type Investigation } from "../../api/client";
+import { api, describeError, type Investigation } from "../../api/client";
+import { isAvailable, useModules } from "../../modules";
+import { Explorer } from "./Explorer";
+import { SubjectCompare } from "./ExplorerPanels";
 import { DataTable, type Column } from "../../components/DataTable";
 import { Result, useLoad, type Load } from "../../components/Load";
 import { Chip, ErrorText } from "../../components/ui";
-import { EvidenceDrawer, type DrawerTarget } from "./EvidenceDrawer";
+import { daysPeriod, EvidenceDrawer, type DrawerTarget } from "./EvidenceDrawer";
+import { usePublishAssistantWindow } from "../../assistant/context";
 import {
   COVERAGE_TEXT, daysOf, deviationIndex, deviationText, examinedText, HINT_TEXT, isGap, seriesOptions, zoom, type ViewRange,
 } from "./model";
 import { periodText, RankedPeriods } from "./RankedPeriods";
 import { TimelineChart } from "./TimelineChart";
+import type { WindowTarget } from "../../workspace/Bookmarks";
 
 const STATE_TEXT: Record<string, string> = {
   not_run: "not run for this job",
@@ -37,31 +43,104 @@ function LoadNote({ what, load }: { what: string; load: Load<unknown> }) {
   return <li><strong>{what}:</strong> <span className="error-text"><ErrorText error={e} /></span></li>;
 }
 
-export function TimelineTab({ run, initialSubject }: { run: Investigation; initialSubject?: string }) {
+/** Chosen view per job for this page session (memory only), kept when the tab remounts on a run state change. */
+const MODES = new Map<string, "explorer" | "daily">();
+
+/** `initialDay` (YYYY-MM-DD, from the Commands tab, 11B) opens the daily detail at that day with its source events. */
+export function TimelineTab({ run, initialSubject, initialDay, initialWindow }: {
+  run: Investigation; initialSubject?: string; initialDay?: string; initialWindow?: WindowTarget;
+}) {
   const job = run.job_id;
   const [timeline, retry] = useLoad(useCallback((s: AbortSignal) => analysis.timeline(job, s), [job]));
   const [devs] = useLoad(useCallback((s: AbortSignal) => analysis.deviations(job, s), [job]));
   const [changes] = useLoad(useCallback((s: AbortSignal) => analysis.changes(job, s), [job]));
   const [cands] = useLoad(useCallback((s: AbortSignal) => analysis.candidates(job, s), [job]));
+  const [mode, setModeState] = useState<"explorer" | "daily">(initialDay ? "daily" : initialWindow ? "explorer" : MODES.get(job) ?? "explorer");
+  const setMode = (m: "explorer" | "daily") => { MODES.set(job, m); setModeState(m); };
   return (
     <Result load={timeline} retry={retry}>
       {(t) => t.state === "expired"
         ? <p className="notice notice-muted" role="status">The run's retained daily counts have expired under the retention policy; the timeline can no longer be drawn.</p>
-        : <Timeline run={run} t={t} devs={devs} changes={changes} cands={cands} initialSubject={initialSubject} />}
+        : (
+          <>
+            <span className="view-toggle tl-mode" role="group" aria-label="Timeline view">
+              <button type="button" className="button" aria-pressed={mode === "explorer"} onClick={() => setMode("explorer")}>Explorer (years to seconds)</button>
+              <button type="button" className="button" aria-pressed={mode === "daily"} onClick={() => setMode("daily")}>Daily detail and ranked periods</button>
+            </span>
+            {mode === "explorer"
+              ? <SubjectTabs run={run} t={t} devs={devs} changes={changes} cands={cands} initialSubject={initialSubject} initialWindow={initialWindow} />
+              : <Timeline run={run} t={t} devs={devs} changes={changes} cands={cands} initialSubject={initialSubject} initialDay={initialDay} />}
+          </>
+        )}
     </Result>
   );
 }
 
-function Timeline({ run, t, devs, changes, cands, initialSubject }: {
+/** One tab per approved subject of the run (each keeps its own explorer state) and a subject comparison tab. */
+function SubjectTabs({ run, t, devs, changes, cands, initialSubject, initialWindow }: {
+  run: Investigation; t: TimelineView; devs: Load<DeviationsView>; changes: Load<ChangesView>; cands: Load<CandidatesView>; initialSubject?: string;
+  initialWindow?: WindowTarget;
+}) {
+  const job = run.job_id;
+  const [progress] = useLoad(useCallback((s: AbortSignal) => api.subjects(job, s), [job]));
+  const commandsOn = isAvailable(useModules(), "commands");
+  // The frozen plan is the authority: only its subjects get tabs; progress (05C) only annotates them.
+  const subjects = run.plan.subject_ids;
+  const first = initialSubject && subjects.includes(initialSubject) ? initialSubject : subjects[0] ?? "";
+  const [active, setActive] = useState<string>(first);
+  const [visited, setVisited] = useState<string[]>([first]);
+  const tabs = [...subjects, ...(subjects.length > 1 ? ["__compare"] : [])];
+  const open = (id: string) => { setActive(id); setVisited((v) => (v.includes(id) ? v : [...v, id])); };
+  const deviations = devs.state === "ok" && devs.value.state === "available" ? devs.value.deviations : [];
+  const changeList = changes.state === "ok" && changes.value.state === "available" ? changes.value.changes : [];
+  const candidates = cands.state === "ok" && cands.value.state === "available" ? cands.value.candidates : [];
+  const label = (id: string) => (id === "__compare" ? "Compare subjects" : id);
+  const progressOf = (s: string) => (progress.state === "ok" ? progress.value.subjects.find((x) => x.subject_ref === s) : undefined);
+
+  return (
+    <div className="subject-tabs">
+      {tabs.length > 1 && (
+        <div className="tabs" role="tablist" aria-label="Subjects">
+          {tabs.map((id, i) => (
+            <button key={id} type="button" role="tab" id={`subj-tab-${i}`} aria-selected={active === id} aria-controls={`subj-panel-${i}`}
+                    tabIndex={active === id ? 0 : -1} className="tab" onClick={() => open(id)}
+                    onKeyDown={(e) => {
+                      const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+                      if (!step) return;
+                      const next = (i + step + tabs.length) % tabs.length;
+                      open(tabs[next]!);
+                      document.getElementById(`subj-tab-${next}`)?.focus();
+                    }}>
+              {label(id)}
+              {progressOf(id) && <span className="muted"> · {progressOf(id)!.state.replace("_", " ")}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {tabs.map((id, i) => (visited.includes(id) || active === id) && (
+        <div key={id} role={tabs.length > 1 ? "tabpanel" : undefined} id={`subj-panel-${i}`} aria-labelledby={tabs.length > 1 ? `subj-tab-${i}` : undefined} hidden={active !== id}>
+          {id === "__compare"
+            ? <SubjectCompare job={job} subjects={subjects} sources={t.source_ids} />
+            : <Explorer run={run} subject={id} timeline={t} deviations={deviations} changes={changeList} candidates={candidates} commandsOn={commandsOn}
+                        initialView={initialWindow && id === first ? { start: Date.parse(initialWindow.start), end: Date.parse(initialWindow.end) } : undefined} />}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Timeline({ run, t, devs, changes, cands, initialSubject, initialDay }: {
   run: Investigation; t: TimelineView; devs: Load<DeviationsView>; changes: Load<ChangesView>; cands: Load<CandidatesView>;
-  initialSubject?: string;
+  initialSubject?: string; initialDay?: string;
 }) {
   const axis = useMemo(() => daysOf(t.interval.start, t.interval.end), [t.interval.start, t.interval.end]);
   const n = axis.length;
-  const [range, setRange] = useState<ViewRange>({ from: 0, to: n - 1 });
-  const [focus, setFocus] = useState(0);
+  const at = initialDay ? axis.indexOf(initialDay) : -1;
+  const [range, setRange] = useState<ViewRange>(at >= 0 ? { from: Math.max(0, at - 3), to: Math.min(n - 1, at + 3) } : { from: 0, to: n - 1 });
+  const [focus, setFocus] = useState(Math.max(0, at));
   const [mode, setMode] = useState<"chart" | "table">("chart");
-  const [drawer, setDrawer] = useState<DrawerTarget | null>(null);
+  const [drawer, setDrawer] = useState<DrawerTarget | null>(
+    at >= 0 ? { kind: "window", days: [initialDay!], candidate: null, label: `${initialDay} UTC` } : null);
   const [selected, setSelected] = useState<string | null>(null);
   const [reviews, setReviews] = useState<Record<string, ReviewView>>({});
 
@@ -115,6 +194,7 @@ function Timeline({ run, t, devs, changes, cands, initialSubject }: {
   const drawerTarget = drawer && drawer.candidate
     ? { ...drawer, candidate: candidates.find((c) => c.candidate.candidate_id === drawer.candidate!.candidate.candidate_id) ?? drawer.candidate } as DrawerTarget
     : drawer;
+  usePublishAssistantWindow(drawerTarget ? daysPeriod(drawerTarget) : undefined); // 16B: the window in view
 
   const setDate = (which: "from" | "to", value: string) => {
     const i = axis.indexOf(value);

@@ -11,7 +11,6 @@ returned once. Coverage uses the checkpoint counts the worker already commits (e
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import sqlite3
 from datetime import UTC, date, datetime, time, timedelta
@@ -22,9 +21,8 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import Field, NonNegativeInt
 
 from argus.auth import Conn, Principal, load_in_scope, require
-from argus.cases.scopes import ScopeDenied, check_scope
+from argus.cases.scopes import ScopeDenied
 from argus.contracts import (
-    AggregateRequest,
     Budgets,
     Contract,
     CoverageRecord,
@@ -42,20 +40,14 @@ from argus.contracts import (
 )
 from argus.db import SourceConfig, audit, list_sources
 from argus.jobs import (
-    IdempotencyConflict,
     Investigation,
-    create_job,
+    planning,
     server_run_id,
-    set_state,
     to_investigation,
 )
 from argus.jobs.binding import (
     RUN_FIELDS,
-    SourceUnavailable,
-    build_adapter,
     check_plan_scope,
-    load_source,
-    subject_refs,
 )
 from argus.pipeline import KIND, day_windows
 
@@ -68,7 +60,7 @@ Reader = Annotated[Principal, Depends(require("investigations.read"))]
 Writer = Annotated[Principal, Depends(require("investigations.write"))]
 Evidence = Annotated[Principal, Depends(require("evidence.read"))]
 
-SOURCE_TIMEOUT_SECONDS = 60
+SOURCE_TIMEOUT_SECONDS = planning.SOURCE_TIMEOUT_SECONDS
 MAX_PAGE = 200
 _SUBJECT = r"^[A-Za-z0-9_.:@-]{1,128}$"
 
@@ -195,54 +187,27 @@ class EvidenceView(Contract):
 
 # Shared gate -----------------------------------------------------------------------------------------------
 
-def _deny(conn: sqlite3.Connection, who: Principal, action: str, object_id: str, code: str) -> ApiError:
-    audit(conn, who.user_id, action, "scope", object_id, code)
-    conn.commit()
-    status = 404 if code == "scope_not_found" else 403
-    return ApiError(status, code, "request is outside the approved scope", {"scope_check": code})
+# Gates, estimate and queueing are the shared plan service (argus.jobs.planning, 16A), also used by the assistant.
+_deny = planning.deny
+_source_failure = planning.source_failure
 
 
 def _source(conn: sqlite3.Connection, request: Request, source_id: str) -> SourceConfig:
-    try:
-        cfg = load_source(conn, source_id)
-    except SourceUnavailable as e:
-        raise ApiError(424, e.code, "source is not configured") from None
-    state = request.app.state.registry.states.get(cfg.kind)
-    if state is None or state.status.value != "available":
-        raise ApiError(424, "module_unavailable", "the source module for this source is not available",
-                       {"module": cfg.kind, "status": state.status.value if state else "unknown"})
-    return cfg
+    return planning.usable_source(conn, request.app.state, source_id)
 
 
 def _adapter(request: Request, cfg: SourceConfig, subjects: tuple[str, ...], interval: Interval, run_id: str
              ) -> tuple[SourceAdapter, tuple[str, ...]]:
-    try:
-        refs = subject_refs(cfg, subjects, interval, getattr(request.app.state, "identity_directory", None))
-        adapter = build_adapter(request.app.state.adapter_factory, cfg, request.app.state.settings, run_id=run_id)
-    except SourceUnavailable as e:
-        raise ApiError(424, e.code, "source cannot be used with its current configuration") from None
-    return adapter, refs
+    return planning.adapter_for(request.app.state, cfg, subjects, interval, run_id)
 
 
 def _gate_draft(conn: sqlite3.Connection, who: Principal, body: SingleSourceDraft, action: str) -> None:
-    load_in_scope(conn, who, "case", body.case_id, action=action)
-    try:
-        check_scope(conn, body.scope_id, case_id=body.case_id, subject_ids=(body.subject_id,),
-                    source_ids=(body.source_id,), interval=body.interval)
-    except ScopeDenied as e:
-        raise _deny(conn, who, action, body.scope_id, e.code) from None
+    planning.gate(conn, who, case_id=body.case_id, scope_id=body.scope_id, subject_ids=(body.subject_id,),
+                  source_ids=(body.source_id,), interval=body.interval, action=action)
 
 
 async def _bounded(coro):
     return await asyncio.wait_for(coro, SOURCE_TIMEOUT_SECONDS)
-
-
-def _source_failure(e: Exception) -> ApiError:
-    code = getattr(e, "code", None) or getattr(e, "reason", None)
-    if isinstance(e, TimeoutError):
-        code = "timeout"
-    return ApiError(502, "source_error", "the source request failed",
-                    {"source_code": code if isinstance(code, str) else type(e).__name__})
 
 
 # Sources visible to analysts -------------------------------------------------------------------------------
@@ -264,68 +229,15 @@ def estimate(body: SingleSourceDraft, request: Request, conn: Conn, who: Writer)
     source reports no row count and supports aggregation. Unknown figures stay null and are listed."""
     _gate_draft(conn, who, body, "investigation.estimate")
     cfg = _source(conn, request, body.source_id)
-    run_id = f"estimate-{hashlib.sha256(f'{who.user_id}|{datetime.now(UTC).isoformat()}'.encode()).hexdigest()[:16]}"
-    adapter, refs = _adapter(request, cfg, (body.subject_id,), body.interval, run_id)
-    audit(conn, who.user_id, "investigation.estimate", "source", body.source_id, "granted")
-    conn.commit()
-    req = SourceRequest(run_id=run_id, source_id=cfg.id, subject_refs=refs, fields=RUN_FIELDS,
-                        interval=body.interval, budget=body.budgets)
-
-    async def measure():
-        try:
-            est = await _bounded(adapter.estimate(req))
-            rows, basis, truncated, warnings = est.rows, [est.basis], False, list(est.warnings)
-            if rows is None and adapter.capabilities().aggregate:
-                agg = await _bounded(adapter.aggregate(AggregateRequest(**req.model_dump(), bucket="day")))
-                truncated, warnings = agg.truncated, warnings + list(agg.warnings)
-                counts = [b.count for b in agg.buckets]
-                if counts and not truncated and all(c is not None for c in counts):
-                    rows = sum(counts)
-                    basis.append("daily aggregate over the scope")
-            return est, rows, tuple(basis), truncated, tuple(warnings)
-        finally:
-            with contextlib.suppress(Exception):
-                await adapter.cancel(run_id)
-
-    try:
-        est, rows, basis, truncated, warnings = asyncio.run(measure())
-    except Exception as e:  # noqa: BLE001 - reported by code or type name only
-        raise _source_failure(e) from None
-    warnings += _budget_notices(body.budgets, rows, est.transfer_bytes)
-    figures = {"rows": rows, "transfer_bytes": est.transfer_bytes, "queries": est.queries}
-    return EstimateView(source_id=cfg.id, interval=body.interval, windows=len(day_windows(body.interval, cfg.id)),
-                        basis=basis, unknown=tuple(k for k, v in figures.items() if v is None), truncated=truncated,
-                        warnings=warnings, test=body.test, **figures)
-
-
-def _budget_notices(b: Budgets, rows: int | None, transfer: int | None) -> tuple[Notice, ...]:
-    out = []
-    if rows is not None and b.max_rows is not None and rows > b.max_rows:
-        out.append(Notice(code="rows_over_budget", message="measured rows exceed the row budget; the run will "
-                                                           "stop with partial results"))
-    if transfer is not None and b.max_transfer_bytes_per_source is not None and \
-            transfer > b.max_transfer_bytes_per_source:
-        out.append(Notice(code="transfer_over_budget", message="measured transfer exceeds the transfer budget"))
-    return tuple(out)
+    est = planning.estimate_source(conn, request.app.state, who, cfg, (body.subject_id,), body.interval, body.budgets)
+    return EstimateView(interval=body.interval, test=body.test, **dict(est))
 
 
 # Launch ----------------------------------------------------------------------------------------------------
 
-# Optional analysis modules frozen into a plan whenever they are available at launch.
-ANALYSIS_MODULES = ("analytics", "discovery")
-
-
 def launch_modules(conn: sqlite3.Connection, request: Request, user_id: str, idempotency_key: str
                    ) -> tuple[str, ...]:
-    """Modules frozen into a new plan: core, plus each analysis module available now. A repeated launch
-    key keeps the modules recorded in its job, so a later module status change cannot turn a replay into a
-    conflict."""
-    existing = conn.execute("SELECT plan_json FROM jobs WHERE created_by = ? AND idempotency_key = ?",
-                            (user_id, idempotency_key)).fetchone()
-    if existing:
-        return RunPlan.model_validate_json(existing["plan_json"]).modules
-    states = request.app.state.registry.states
-    return ("core", *(m for m in ANALYSIS_MODULES if m in states and states[m].status.value == "available"))
+    return planning.launch_modules(conn, request.app.state, user_id, idempotency_key)
 
 
 @router.post("/investigations/launch", status_code=201)
@@ -343,16 +255,9 @@ def launch(body: SingleSourceDraft, request: Request, response: Response, conn: 
                    subject_ids=(body.subject_id,), interval=body.interval, source_ids=(body.source_id,),
                    modules=launch_modules(conn, request, who.user_id, idempotency_key), analysis_mode="survey",
                    budgets=body.budgets, test=body.test)
-    try:
-        row, created = create_job(conn, body.case_id, plan, who.user_id, idempotency_key, kind=KIND)
-    except IdempotencyConflict:
-        raise ApiError(409, "idempotency_conflict", "Idempotency-Key was used for a different request") from None
+    row, created = planning.queue_run(conn, body.case_id, plan, who, idempotency_key, kind=KIND)
     if not created:
         response.status_code = 200
-        return to_investigation(row)
-    set_state(conn, row["id"], JobState.estimated)
-    row = set_state(conn, row["id"], JobState.queued, "test run" if body.test else None)
-    audit(conn, who.user_id, "job.create", "job", row["id"], "queued")
     return to_investigation(row)
 
 

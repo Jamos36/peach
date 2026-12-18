@@ -6,6 +6,8 @@ import { ModulesContext } from "./modules";
 import { AppRoutes } from "./routes";
 import { Login } from "./pages/Login";
 import { SetupRequired } from "./pages/Setup";
+import { enforceStoragePolicy } from "./workspace/storage";
+import { WorkspaceProvider } from "./workspace/WorkspaceContext";
 
 type Boot =
   | { state: "loading" }
@@ -27,6 +29,11 @@ export function App() {
   const [boot, setBoot] = useState<Boot>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((a) => a + 1), []);
+
+  // Browser storage holds allowlisted UI preferences only; anything else is removed before the app loads data.
+  useEffect(() => {
+    enforceStoragePolicy();
+  }, []);
 
   // Any request answered `unauthenticated` (expired or missing session) returns to sign-in, keeping the URL.
   useEffect(() => {
@@ -83,9 +90,11 @@ export function App() {
 
   return (
     <ModulesContext.Provider value={boot.data}>
-      <Shell user={boot.user} onLogout={logout}>
-        <AppRoutes />
-      </Shell>
+      <WorkspaceProvider key={boot.user.user_id}>
+        <Shell user={boot.user} onLogout={logout}>
+          <AppRoutes />
+        </Shell>
+      </WorkspaceProvider>
     </ModulesContext.Provider>
   );
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useLocation, useParams } from "react-router";
 import {
   api,
   type EventPage,
@@ -12,12 +12,19 @@ import {
 import { DataTable, type Column } from "../components/DataTable";
 import { Result, useLoad } from "../components/Load";
 import { Chip, EmptyState, Page, SetupActions } from "../components/ui";
-import { investigationBlocker, useModules } from "../modules";
+import { investigationBlocker, isAvailable, useModules } from "../modules";
 import { formatUtc } from "./investigationForm";
 import { safeHttpUrl } from "../api/analysis";
 import { RunCleanup } from "./timeline/RunCleanup";
 import { TimelineTab } from "./timeline/TimelineTab";
+import { CommandsTab } from "./commands/CommandsTab";
+import { GraphTab } from "./graph/GraphTab";
 import { BudgetPanel, RunActions, SubjectProgressPanel } from "./RunControl";
+import { BudgetStop } from "./review/BudgetStop";
+import { ListControls, matchesListFilters, useListFilters } from "../workspace/ListControls";
+import { BookmarkButton, type WindowTarget } from "../workspace/Bookmarks";
+import { usePublishAssistantContext } from "../assistant/context";
+import { linkAvailable, linkToken, onLinkChange, openLinkedWindow, postLink, setLinkToken } from "../workspace/linked";
 
 const STATE_TONE: Record<JobState, "ok" | "warn" | "danger" | "off"> = {
   draft: "off", estimated: "off", queued: "off", running: "ok", complete: "ok", partial: "warn", paused: "warn",
@@ -26,10 +33,11 @@ const STATE_TONE: Record<JobState, "ok" | "warn" | "danger" | "off"> = {
 const ACTIVE: JobState[] = ["queued", "running"];
 const ENDED: JobState[] = ["complete", "partial", "cancelled", "failed"];
 
-type Tab = "timeline" | "subjects" | "coverage" | "events" | "budgets";
+type Tab = "timeline" | "subjects" | "coverage" | "events" | "commands" | "graph" | "budgets";
 const TABS: { id: Tab; label: string }[] = [
   { id: "timeline", label: "Timeline" }, { id: "subjects", label: "Subjects" }, { id: "coverage", label: "Coverage by day" },
-  { id: "events", label: "Events" }, { id: "budgets", label: "Budgets" },
+  { id: "events", label: "Events" }, { id: "commands", label: "Commands" }, { id: "graph", label: "Relationships" },
+  { id: "budgets", label: "Budgets" },
 ];
 
 export function StateChip({ state }: { state: JobState }) {
@@ -43,9 +51,13 @@ export function progressText(committed: number, total: number | null): string {
 
 // List -------------------------------------------------------------------------------------------------------
 
+const STATE_OPTIONS = (["draft", "estimated", "queued", "running", "paused", "complete", "partial", "failed", "cancelled"] as JobState[])
+  .map((s) => ({ value: s, label: s[0]!.toUpperCase() + s.slice(1) }));
+
 export function InvestigationsList() {
   const blocker = investigationBlocker(useModules());
   const [load, retry] = useLoad(api.investigations);
+  const [filters, patch, apply] = useListFilters();
   const columns: Column<Investigation>[] = [
     { key: "created", header: "Created (UTC)", value: (r) => r.created_at, render: (r) => <span className="nowrap">{formatUtc(r.created_at)}</span> },
     { key: "subject", header: "Subject", value: (r) => r.plan.subject_ids.join(", ") || null },
@@ -63,9 +75,13 @@ export function InvestigationsList() {
             {blocker ? <SetupActions /> : <p><Link to="/investigations/new">Start a new investigation</Link></p>}
           </EmptyState>
         ) : (
-          <DataTable caption="Investigations" columns={columns} rows={rows} rowKey={(r) => r.job_id}
-                     initialSort={{ key: "created", dir: "descending" }} filterLabel="Filter investigations"
-                     empty={<p>No investigations.</p>} />
+          <>
+            <ListControls list="investigations" filters={filters} onChange={patch} onApply={apply} statusKey="state" statuses={STATE_OPTIONS} />
+            <DataTable caption="Investigations" columns={columns} rows={rows.filter((r) => matchesListFilters(filters, r.case_id, r.state))}
+                       rowKey={(r) => r.job_id} initialSort={{ key: "created", dir: "descending" }} filterLabel="Filter investigations"
+                       filter={filters.text ?? ""} onFilterChange={(t) => patch({ text: t || undefined })}
+                       empty={<p>No investigations match these filters.</p>} />
+          </>
         )}
       </Result>
     </Page>
@@ -78,20 +94,52 @@ export function InvestigationDetail() {
   const { jobId = "" } = useParams();
   const fetchRun = useCallback((s: AbortSignal) => api.investigation(jobId, s), [jobId]);
   const [run, reload] = useLoad(fetchRun);
+  // A bookmarked time window (02C) arrives as router state: ids and times only, opened after the server's check.
+  const win = (useLocation().state as { window?: WindowTarget } | null)?.window;
   return (
     <Page title="Investigation">
-      <Result load={run} retry={reload}>{(r) => <Detail run={r} />}</Result>
+      <Result load={run} retry={reload}>{(r) => <Detail key={win ? `${win.start}|${win.end}|${win.subject}` : ""} run={r} initialWindow={win} />}</Result>
     </Page>
   );
 }
 
-function Detail({ run }: { run: Investigation }) {
+/** Linked windows (02C): open a second tab that follows this investigation and the explorer's time window. */
+function LinkedWindow({ jobId }: { jobId: string }) {
+  const [linked, setLinked] = useState(linkToken() !== null);
+  useEffect(() => onLinkChange(() => setLinked(linkToken() !== null)), []);
+  useEffect(() => {
+    if (linked) postLink({ type: "open", job_id: jobId });
+  }, [linked, jobId]);
+  if (!linkAvailable()) return null;
+  const path = `/investigations/${encodeURIComponent(jobId)}`;
+  return (
+    <span className="chip-row">
+      <button type="button" className="button" onClick={() => openLinkedWindow(path)}>Open linked window</button>
+      {linked && (
+        <>
+          <Chip tone="ok">Linked</Chip>
+          <span className="chip-note">Another tab follows this investigation and time window.</span>
+          <button type="button" className="link-button" onClick={() => setLinkToken(null)}>Unlink this tab</button>
+        </>
+      )}
+    </span>
+  );
+}
+
+function Detail({ run, initialWindow }: { run: Investigation; initialWindow?: WindowTarget }) {
   // Timeline by default once the run has committed data; coverage before that.
-  const [tab, setTab] = useState<Tab>(run.windows_committed > 0 ? "timeline" : "coverage");
+  const [tab, setTab] = useState<Tab>(initialWindow || run.windows_committed > 0 ? "timeline" : "coverage");
   const fetchProgress = useCallback((s: AbortSignal) => api.progress(run.job_id, s), [run.job_id]);
   const [progress, reloadProgress] = useLoad(fetchProgress);
   const [timelineSubject, setTimelineSubject] = useState<string | undefined>(undefined);
+  const [timelineDay, setTimelineDay] = useState<string | undefined>(undefined);
+  const modules = useModules();
+  const commandsOn = isAvailable(modules, "commands"); // 11B: the Commands tab needs the commands module
+  const graphOn = isAvailable(modules, "graph"); // 14B: the Relationships tab needs the graph module; nothing else does
+  const tabs = TABS.filter((t) => (t.id !== "commands" || commandsOn) && (t.id !== "graph" || graphOn));
+  const [graphWindow, setGraphWindow] = useState<WindowTarget | undefined>(undefined);
   const state = progress.state === "ok" ? progress.value.state : run.state;
+  usePublishAssistantContext({ caseId: run.case_id, jobId: run.job_id });
 
   // Measured progress only: poll while the run is queued or running.
   useEffect(() => {
@@ -100,10 +148,19 @@ function Detail({ run }: { run: Investigation }) {
     return () => clearInterval(t);
   }, [state, reloadProgress]);
 
-  function openTimeline(subject: string) {
+  function openTimeline(subject: string, day?: string) {
     setTimelineSubject(subject);
+    setTimelineDay(day);
+    setGraphWindow(undefined);
     setTab("timeline");
   }
+  function openTimelineWindow(w: WindowTarget) {
+    setTimelineSubject(undefined);
+    setTimelineDay(undefined);
+    setGraphWindow(w);
+    setTab("timeline");
+  }
+  const timelineWindow = graphWindow ?? initialWindow;
 
   const plan = run.plan;
   return (
@@ -127,16 +184,25 @@ function Detail({ run }: { run: Investigation }) {
           <dt>Scope</dt><dd><code>{plan.scope_ref}</code></dd>
         </dl>
         <RunActions jobId={run.job_id} fallback={state} onChanged={reloadProgress} />
+        <div className="form-actions workspace-actions">
+          <BookmarkButton kind="investigation" targetId={run.job_id} label={`${plan.subject_ids.length === 1 ? plan.subject_ids[0] : `${plan.subject_ids.length} subjects`} · ${plan.source_ids.join(", ")}`} />
+          <LinkedWindow jobId={run.job_id} />
+        </div>
       </section>
+      {progress.state === "ok" && (
+        <BudgetStop key={`${progress.value.state}|${progress.value.error_code ?? ""}`} jobId={run.job_id} state={progress.value.state}
+                    errorCode={progress.value.error_code} reason={progress.value.reason} windowsCommitted={progress.value.windows_committed}
+                    windowsTotal={progress.value.windows_total} onChanged={reloadProgress} />
+      )}
 
       <div className="tabs" role="tablist" aria-label="Run detail">
-        {TABS.map(({ id, label }, i) => (
+        {tabs.map(({ id, label }, i) => (
           <button key={id} type="button" role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls={`panel-${id}`}
                   tabIndex={tab === id ? 0 : -1} className="tab" onClick={() => setTab(id)}
                   onKeyDown={(e) => {
                     const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
                     if (!step) return;
-                    const next = TABS[(i + step + TABS.length) % TABS.length]!.id;
+                    const next = tabs[(i + step + tabs.length) % tabs.length]!.id;
                     setTab(next);
                     document.getElementById(`tab-${next}`)?.focus();
                   }}>
@@ -145,10 +211,14 @@ function Detail({ run }: { run: Investigation }) {
         ))}
       </div>
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-        {tab === "timeline" ? <TimelineTab key={`${state}|${timelineSubject ?? ""}`} run={run} initialSubject={timelineSubject} />
+        {tab === "timeline" ? <TimelineTab key={`${state}|${timelineSubject ?? ""}|${timelineDay ?? ""}|${graphWindow ? `${graphWindow.start}|${graphWindow.end}` : ""}`} run={run}
+                                         initialSubject={timelineSubject ?? timelineWindow?.subject ?? undefined}
+                                         initialDay={timelineDay} initialWindow={timelineSubject || timelineDay ? undefined : timelineWindow} />
           : tab === "subjects" ? <SubjectProgressPanel jobId={run.job_id} active={ACTIVE.includes(state)} onOpenTimeline={openTimeline} />
           : tab === "coverage" ? <CoverageTab jobId={run.job_id} />
           : tab === "budgets" ? <BudgetPanel jobId={run.job_id} state={state} />
+          : tab === "graph" ? <GraphTab run={run} onOpenTimeline={openTimelineWindow} />
+          : tab === "commands" ? <CommandsTab run={run} onOpenDay={(day, subject) => openTimeline(subject ?? run.plan.subject_ids[0] ?? "", day)} />
           : <EventsTab run={run} />}
       </div>
       {ENDED.includes(state) && <RunCleanup key={state} jobId={run.job_id} />}

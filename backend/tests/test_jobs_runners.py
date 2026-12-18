@@ -205,17 +205,22 @@ def test_launch_freezes_every_available_analysis_module(env):
     assert launch(env)["plan"]["modules"] == ["core", "analytics", "discovery"]
 
 
-def test_pipeline_runners_include_the_background_review_pass(tmp_path):
+def test_pipeline_runners_include_the_background_review_pass(tmp_path, monkeypatch):
     from argus.db import Database
+    from argus.discovery import background
     from argus.jobs.runners import build_runners
     from argus.pipeline import KIND as SINGLE
     from argus.pipeline.planner import KIND as PLANNED
+    from argus.rules import shadow
     from argus.settings import Settings
 
+    layers = []
+    monkeypatch.setattr(background, "with_review", lambda r, *a, **kw: layers.append("review") or r)
+    monkeypatch.setattr(shadow, "with_shadow", lambda r, *a, **kw: layers.append("shadow") or r)
     s = Settings(state_dir=tmp_path / "state", config_dir=tmp_path / "config", scratch_dir=tmp_path / "scratch")
     db = Database(s.database_path)
     db.migrate()
     runners = build_runners(s, db, binder=lambda ctx, source_id: None)
-    for kind in (SINGLE, PLANNED):
-        # with_review wraps with_analysis: the outermost closure belongs to discovery.background
-        assert runners[kind].run.__module__ == "argus.discovery.background"
+    assert SINGLE in runners and PLANNED in runners
+    # analytics -> 07C background review -> 15B rule shadow, for both pipeline kinds
+    assert layers == ["review", "shadow", "review", "shadow"]

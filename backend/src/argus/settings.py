@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from pydantic import PositiveFloat, PositiveInt, SecretStr
+from pydantic import PositiveFloat, PositiveInt, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _SECRET_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
@@ -79,6 +79,12 @@ class Settings(BaseSettings):
     # a request for production mode is refused (production_publication_disabled). Even when True, production
     # needs a non-test run and the analyst's explicit choice per alert. Automated (rule) publication is 15B/15C.
     alerts_production_enabled: bool = False
+
+    @field_validator("import_dir", "frontend_dist", "ca_bundle", mode="before")
+    @classmethod
+    def _blank_path_is_unset(cls, v: object) -> object:
+        """An empty ARGUS_* value means unset, never Path("") (the current directory)."""
+        return None if isinstance(v, str) and not v.strip() else v
 
     @property
     def database_path(self) -> Path:

@@ -8,9 +8,18 @@ import { api } from "../api/client";
 import { DataTable, type Column } from "../components/DataTable";
 import { Result, useLoad } from "../components/Load";
 import { Chip, EmptyState, Page, SetupActions } from "../components/ui";
+import { FindingChallenge, VerificationChip } from "./FindingChallenge";
 import { formatUtc } from "./investigationForm";
+import { RaiseAlert } from "./RaiseAlert";
+import { FindingReview } from "./review/FindingReview";
 import { EvidenceStatusChip, eventSummary, SourceJump } from "./timeline/EvidenceDrawer";
 import { periodText, refText } from "./timeline/RankedPeriods";
+import { BookmarkButton } from "../workspace/Bookmarks";
+import { ListControls, matchesListFilters, useListFilters } from "../workspace/ListControls";
+import { usePublishAssistantContext } from "../assistant/context";
+
+const DISPOSITIONS = ["pending", "confirmed", "rejected", "needs_context", "benign_explained"]
+  .map((d) => ({ value: d, label: d.replace("_", " ") }));
 
 const fpath = (fid: string) => `/findings/${encodeURIComponent(fid)}`;
 
@@ -26,6 +35,7 @@ const LEVEL_TEXT = (v: string | null) => v ?? "not set";
 
 export function FindingsList() {
   const [load, retry] = useLoad(allFindings);
+  const [filters, patch, apply] = useListFilters();
   const columns: Column<Row>[] = [
     { key: "created", header: "Kept (UTC)", value: (r) => r.view.created_at, render: (r) => <span className="nowrap">{formatUtc(r.view.created_at)}</span> },
     { key: "case", header: "Case", value: (r) => r.caseTitle },
@@ -46,8 +56,13 @@ export function FindingsList() {
             <SetupActions />
           </EmptyState>
         ) : (
-          <DataTable caption="Retained findings" columns={columns} rows={rows} rowKey={(r) => r.view.finding.finding_id}
-                     initialSort={{ key: "created", dir: "descending" }} filterLabel="Filter findings" empty={<p>No findings.</p>} />
+          <>
+            <ListControls list="findings" filters={filters} onChange={patch} onApply={apply} statuses={DISPOSITIONS} />
+            <DataTable caption="Retained findings" columns={columns} rowKey={(r) => r.view.finding.finding_id}
+                       rows={rows.filter((r) => matchesListFilters(filters, r.view.case_id, r.view.finding.disposition.state))}
+                       filter={filters.text ?? ""} onFilterChange={(t) => patch({ text: t || undefined })}
+                       initialSort={{ key: "created", dir: "descending" }} filterLabel="Filter findings" empty={<p>No findings match these filters.</p>} />
+          </>
         )}
       </Result>
     </Page>
@@ -60,17 +75,18 @@ export function FindingDetail() {
   return (
     <Page title="Finding">
       <Result load={versions} retry={retry}>
-        {(vs) => vs.length === 0 ? <p className="muted">This finding has no stored version.</p> : <Detail versions={vs} />}
+        {(vs) => vs.length === 0 ? <p className="muted">This finding has no stored version.</p> : <Detail key={vs.length} versions={vs} onChanged={retry} />}
       </Result>
     </Page>
   );
 }
 
-function Detail({ versions }: { versions: FindingView[] }) {
+function Detail({ versions, onChanged }: { versions: FindingView[]; onChanged: () => void }) {
   const latest = versions.at(-1)!;
   const [shown, setShown] = useState(latest.finding.version);
   const v = versions.find((x) => x.finding.version === shown) ?? latest;
   const f = v.finding;
+  usePublishAssistantContext({ caseId: latest.case_id, jobId: latest.job_id, findingId: latest.finding.finding_id });
   return (
     <>
       <section className="panel" aria-label="Finding">
@@ -102,13 +118,17 @@ function Detail({ versions }: { versions: FindingView[] }) {
         <h3>Claims</h3>
         {f.claims.length === 0 ? <p className="muted">No claims.</p> : (
           <ol className="claims">
-            {f.claims.map((c, i) => <li key={i}><Chip tone="off">{c.kind.replace("_", " ")}</Chip> {c.text} <span className="chip-note">cites {c.event_refs.map(refText).join(", ") || "nothing"}</span></li>)}
+            {f.claims.map((c, i) => <li key={i}><Chip tone="off">{c.kind.replace("_", " ")}</Chip> <VerificationChip claim={c} /> {c.text} <span className="chip-note">cites {c.event_refs.map(refText).join(", ") || "nothing"}</span></li>)}
           </ol>
         )}
-        {f.contrary_evidence.length > 0 && (<><h3>Alternative explanations</h3><ul className="plain-list">{f.contrary_evidence.map((c, i) => <li key={i}>{c.text}</li>)}</ul></>)}
+        {f.contrary_evidence.length > 0 && (<><h3>Conflicting evidence and alternative explanations</h3><ul className="plain-list">{f.contrary_evidence.map((c, i) => <li key={i}>{c.kind === "observed" && <Chip tone="warn">conflicting evidence</Chip>} {c.text}{c.event_refs.length > 0 && <span className="chip-note"> cites {c.event_refs.map(refText).join(", ")}</span>}</li>)}</ul></>)}
         {f.missing_evidence.length > 0 && (<><h3>Missing evidence and gaps</h3><ul className="plain-list">{f.missing_evidence.map((m, i) => <li key={i}>{m}</li>)}</ul></>)}
         {f.comparison && <><h3>Comparison</h3><p>{f.comparison.description ?? f.comparison.method}</p></>}
+        <BookmarkButton kind="finding" targetId={f.finding_id} label={`${f.subject_ref ?? "no subject"} · ${periodText(f.period)}`} />
+        <RaiseAlert key={`${f.finding_id}|${f.version}`} basis={{ kind: "finding", findingId: f.finding_id, version: f.version }}
+                    refs={[]} label={`finding version ${f.version}`} />
       </section>
+      {shown === latest.finding.version && <FindingChallenge view={latest} onChanged={onChanged} />}
       <h2 className="section-title">Versions</h2>
       <table className="data-table compact">
         <thead><tr><th scope="col" className="num">Version</th><th scope="col">Disposition</th><th scope="col">Reason</th><th scope="col">Decided (UTC)</th><th scope="col">Claims</th></tr></thead>
@@ -122,6 +142,7 @@ function Detail({ versions }: { versions: FindingView[] }) {
           ))}
         </tbody>
       </table>
+      <FindingReview versions={versions} />
       <EvidenceTrail fid={f.finding_id} />
     </>
   );

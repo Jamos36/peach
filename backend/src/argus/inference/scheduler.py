@@ -41,6 +41,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
+from argus import perf
 from argus.contracts import Contract, RunPlan
 from argus.db import Database
 
@@ -73,8 +74,9 @@ class JobBudget:
 
     @classmethod
     def from_plan(cls, plan: RunPlan) -> "JobBudget":
-        """The plan's token budget. RunPlan has no model-request budget field; requests stay unbounded here."""
-        return cls(tokens=plan.budgets.max_tokens)
+        """The plan's token and model-request budgets. Pass the effective plan (argus.jobs.budgets.effective_plan)
+        so the latest analyst revision applies."""
+        return cls(tokens=plan.budgets.max_tokens, requests=plan.budgets.max_model_requests)
 
 
 class Counters(Contract):
@@ -400,6 +402,7 @@ class Scheduler:
         w = self._enqueue(provider, call)
         deadline = self._clock() + timeout if call.priority == "interactive" else None
         grant: Grant | None = None
+        waited = time.perf_counter_ns()  # 19A: queue delay and call time (recorded inside a measured job only)
         try:
             while True:
                 w.event.clear()
@@ -408,6 +411,8 @@ class Scheduler:
                     outcome = self._admit(w, route, spent, tokens, requests, self._clock())
                 if isinstance(outcome, Grant):
                     grant = outcome
+                    perf.observe("inference.queue_wait", time.perf_counter_ns() - waited)
+                    waited = time.perf_counter_ns()
                     break
                 if deadline is not None:
                     left = deadline - self._clock()
@@ -425,6 +430,8 @@ class Scheduler:
                 raise InferenceCancelled() from None
             raise
         finally:
+            if grant is not None:
+                perf.observe("inference.call", time.perf_counter_ns() - waited)
             if grant is not None and grant.spent is not None:
                 self._debit(provider, grant.spent)
                 if call.ledger is not None:
