@@ -28,3 +28,9 @@ def test_secret_names_cannot_escape_secrets_dir(tmp_path, name):
 def test_missing_secret_raises_without_value(tmp_path):
     with pytest.raises(FileNotFoundError):
         Settings(secrets_dir=tmp_path).read_secret("absent-1")
+
+
+def test_frameworks_dir_is_a_mount_setting(monkeypatch, tmp_path):
+    assert Settings().frameworks_dir.as_posix() == "/var/argus/frameworks"
+    monkeypatch.setenv("ARGUS_FRAMEWORKS_DIR", str(tmp_path))
+    assert Settings().frameworks_dir == tmp_path

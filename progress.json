@@ -22,5 +22,17 @@
   "status": "done",
   "note": "Pydantic contracts (run plan, adapter protocol, event, coverage, finding, job lifecycle, state records), module registry with manifests/negotiation/dependency checks, typed settings, /api/v1 health/version/modules/capabilities, OpenAPI. Placeholder manifest capabilities to be confirmed by owning roles.",
   "evidence": "backend/tests/test_api_modules.py, test_api_errors.py, test_contracts_*.py, test_modules_registry.py (50 new, 104 total passed)"
+ },
+ "13A": {
+  "owner": "Watchman",
+  "status": "site_pending",
+  "note": "Offline STIX import for ATT&CK and ATLAS (STIX only; ATLAS.yaml needs PyYAML, not supplied), checksum+version gate, atomic activation, separate local mappings. Local tests pass. Site: import real operator snapshots offline and resolve a known entry from each.",
+  "evidence": "backend/tests/test_frameworks_catalog.py (17 passed) @ 54067a1"
+ },
+ "03A": {
+  "owner": "Tributary",
+  "status": "site_pending",
+  "note": "File export adapter implemented with staging, approved mappings, explicit timezone, row accounting invariant. Site: reconcile accepted/excluded/rejected against a real authorized export and native count; confirm cleanup on real scratch mount.",
+  "evidence": "backend/tests/test_adapters_file_export_*.py (46 passed) @ 4ba65f9"
  }
 }

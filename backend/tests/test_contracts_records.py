@@ -91,3 +91,11 @@ def test_adapter_protocol_is_runtime_checkable():
         def capabilities(self): ...
 
     assert not isinstance(Incomplete(), SourceAdapter)
+
+
+def test_framework_mapping_records_catalog_snapshot_hash():
+    from argus.contracts import FrameworkMapping
+
+    m = FrameworkMapping(framework="attack", technique_id="T0000", catalog_version="v-1", catalog_sha256="0" * 64)
+    assert m.catalog_sha256 == "0" * 64
+    assert FrameworkMapping(framework="atlas", technique_id="T0000", catalog_version="v-1").catalog_sha256 is None

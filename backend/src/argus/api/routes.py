@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
+from argus.auth import current_principal
 from argus.contracts import (
     CONTRACT_VERSIONS,
     CapabilitiesResponse,
@@ -36,7 +37,7 @@ def version_info() -> VersionInfo:
     return VersionInfo(app_version=_app_version(), contracts=CONTRACT_VERSIONS)
 
 
-@router.get("/modules")
+@router.get("/modules", dependencies=[Depends(current_principal)])
 def modules(registry: Registry) -> ModulesResponse:
     states = tuple(registry.states.values())
     hidden = [s for s in states if not s.ui_visible]
@@ -47,7 +48,7 @@ def modules(registry: Registry) -> ModulesResponse:
     )
 
 
-@router.get("/capabilities")
+@router.get("/capabilities", dependencies=[Depends(current_principal)])
 def capabilities(registry: Registry) -> CapabilitiesResponse:
     unavailable: dict[str, list[str]] = {}
     for module_id, manifest in registry.manifests.items():

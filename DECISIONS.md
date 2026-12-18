@@ -33,3 +33,9 @@ Each entry: ID, status (`adopted`, `default-pending-site`, `site-decision`), dec
 ## Open site decisions
 
 Enterprise authentication protocol; approved model routes and data classes per route; operating budgets (query, transfer, tokens, alerts); data retention periods; sign-off owners for operational acceptance and publication; target Docker host architecture (Windows or Linux, CPU arch); internal CA bundle; which sources and exports are authorized for the pilot.
+
+## Process decisions
+
+| ID | Decision | Reason |
+|---|---|---|
+| D-012 | `site_pending` tasks stay open and gate completion of dependents. Dependents are still built as contract-based scaffolding and recorded as `review` (implemented and locally tested, awaiting gates) — never `done` until every prerequisite is `done`. | START_HERE rule 3: a dependency is a completion gate; scaffolding may proceed without claiming integration success. |

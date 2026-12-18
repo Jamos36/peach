@@ -32,6 +32,7 @@ class FrameworkMapping(Contract):
     framework: Literal["attack", "atlas"]
     technique_id: str
     catalog_version: str
+    catalog_sha256: str | None = None  # exact framework snapshot the mapping was made against
     analyst_decision: Literal["pending", "accepted", "rejected"] = "pending"
 
 

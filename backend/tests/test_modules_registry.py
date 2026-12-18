@@ -1,7 +1,7 @@
 import pytest
 
 from argus.contracts import ModuleManifest
-from argus.registry import MANIFESTS, ModuleRegistry, ModuleStatus
+from argus.registry import MANIFESTS, ModuleRegistry, ModuleStatus, package_installed
 from argus.settings import Settings
 
 
@@ -86,7 +86,11 @@ def test_builtin_manifests_are_consistent():
         assert m.kind == "mandatory" or m.analyses, m.id
 
 
-def test_builtin_registry_without_implementations_reports_absent():
-    reg = ModuleRegistry.resolve(MANIFESTS, Settings(enabled_modules=frozenset({"file_export"})))
+def test_builtin_registry_reports_status_from_installed_packages():
+    enabled = frozenset(m.id for m in MANIFESTS)
+    reg = ModuleRegistry.resolve(MANIFESTS, Settings(enabled_modules=enabled))
     assert reg.status("core").status is ModuleStatus.available
-    assert reg.status("file_export").status is ModuleStatus.absent
+    # Implementations land over time; a manifest without an importable package must report absent.
+    for m in MANIFESTS:
+        if not package_installed(m):
+            assert reg.status(m.id).status is ModuleStatus.absent, m.id

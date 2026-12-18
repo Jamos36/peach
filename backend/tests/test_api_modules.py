@@ -1,8 +1,12 @@
+from datetime import timedelta
+
+import pytest
 from fastapi import Depends
 from fastapi.testclient import TestClient
 
 from argus.api import require_capabilities
 from argus.app import create_app
+from argus.auth import create_session, create_user
 from argus.contracts import ModuleManifest
 from argus.registry import ModuleRegistry
 from argus.settings import Settings
@@ -14,8 +18,13 @@ def _m(id, kind="optional", provides=(), requires=()):
                           analyses=(f"analysis-{id}",))
 
 
-def _client(installed, enabled=frozenset()):
-    settings = Settings(enabled_modules=frozenset(enabled))
+@pytest.fixture
+def make_client(tmp_path):
+    return lambda installed, enabled=frozenset(): _client(tmp_path, installed, enabled)
+
+
+def _client(tmp_path, installed, enabled):
+    settings = Settings(enabled_modules=frozenset(enabled), state_dir=tmp_path / "state")
     manifests = [_m("core", "mandatory", {"cap.core"}), _m("mod-a", provides={"cap.a"}),
                  _m("mod-b", provides={"cap.b"}, requires={"cap.a"})]
     reg = ModuleRegistry.resolve(manifests, settings, is_installed=lambda m: m.id in installed)
@@ -25,18 +34,20 @@ def _client(installed, enabled=frozenset()):
     def guarded():
         return {"ok": True}
 
-    return TestClient(app)
+    with app.state.db.transaction() as conn:
+        token = create_session(conn, create_user(conn, "admin-1", "testpass0001", {"admin"}), timedelta(hours=1))
+    return TestClient(app, headers={"Authorization": f"Bearer {token}"})
 
 
-def test_health_and_version():
-    c = _client({"core"})
+def test_health_and_version(make_client):
+    c = make_client({"core"})
     assert c.get("/api/v1/health").json() == {"status": "ok"}
     v = c.get("/api/v1/version").json()
     assert v["api_version"] == "v1" and v["contracts"]["run_plan"] == 1
 
 
-def test_modules_lists_absent_optional_module_hidden_with_analyses():
-    body = _client({"core"}, enabled={"mod-a"}).get("/api/v1/modules").json()
+def test_modules_lists_absent_optional_module_hidden_with_analyses(make_client):
+    body = make_client({"core"}, enabled={"mod-a"}).get("/api/v1/modules").json()
     by_id = {m["id"]: m for m in body["modules"]}
     a = by_id["mod-a"]
     assert a["status"] == "absent" and a["ui_visible"] is False
@@ -46,14 +57,14 @@ def test_modules_lists_absent_optional_module_hidden_with_analyses():
     assert "analysis-mod-a" in body["unavailable_analyses"]
 
 
-def test_capabilities_endpoint():
-    body = _client({"core", "mod-a"}, enabled={"mod-a"}).get("/api/v1/capabilities").json()
+def test_capabilities_endpoint(make_client):
+    body = make_client({"core", "mod-a"}, enabled={"mod-a"}).get("/api/v1/capabilities").json()
     assert body["available"] == ["cap.a", "cap.core"]
     assert body["unavailable"] == {"cap.b": ["mod-b"]}
 
 
-def test_missing_capability_rejects_request_explicitly():
-    r = _client({"core", "mod-a"}).post("/api/v1/guarded")
+def test_missing_capability_rejects_request_explicitly(make_client):
+    r = make_client({"core", "mod-a"}).post("/api/v1/guarded")
     assert r.status_code == 424
     body = r.json()
     assert body["code"] == "capability_unavailable"
@@ -62,6 +73,6 @@ def test_missing_capability_rejects_request_explicitly():
     assert body["detail"]["providers"] == {"cap.b": [{"module": "mod-b", "status": "absent"}]}
 
 
-def test_available_capability_allows_request():
-    r = _client({"core", "mod-a", "mod-b"}, enabled={"mod-a", "mod-b"}).post("/api/v1/guarded")
+def test_available_capability_allows_request(make_client):
+    r = make_client({"core", "mod-a", "mod-b"}, enabled={"mod-a", "mod-b"}).post("/api/v1/guarded")
     assert r.status_code == 200 and r.json() == {"ok": True}
