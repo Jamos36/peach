@@ -37,6 +37,7 @@ from argus.settings import Settings
 from .context import (
     BudgetExhausted,
     Cancelled,
+    Checkpoint,
     Interrupted,
     JobContext,
     JobFailed,
@@ -52,7 +53,7 @@ from .context import (
 from .logs import event
 
 __all__ = [
-    "RUNNERS", "BudgetExhausted", "Cancelled", "Interrupted", "JobContext", "JobFailed", "JobPaused",
+    "RUNNERS", "BudgetExhausted", "Cancelled", "Checkpoint", "Interrupted", "JobContext", "JobFailed", "JobPaused",
     "JobStop", "LeaseLost", "Outcome", "Runner", "ScratchQuotaExceeded", "Window", "Worker", "dir_bytes",
     "register_runner",
 ]

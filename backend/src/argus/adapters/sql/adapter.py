@@ -268,6 +268,17 @@ class SqlViewAdapter:
             warnings=tuple(warnings),
         )
 
+    async def snapshot(self, request: SourceRequest) -> str | None:
+        """Snapshot marker of this scope (04B): hash of the view version, COUNT, MIN/MAX tiebreaker and MAX
+        timestamp in scope. Detects inserts, deletes and key changes; an in-place update of non-key columns
+        that keeps the count and extremes is not detected. Raises SqlUnavailable when the query fails."""
+        self._check(request)
+        rows, _ = await asyncio.to_thread(
+            self.session.run, *self.t.snapshot(request.subject_refs, *self._bounds(request.interval))
+        )
+        n, lo, hi, last = rows[0]
+        return "sql:" + config_hash([self._tag, int(n), str(lo), str(hi), str(last)])[:32]
+
     async def stream_pages(self, request: SourceRequest) -> AsyncIterator[Page]:
         """Pages ordered by (timestamp, tiebreaker) as stored in the view."""
         self._check(request)

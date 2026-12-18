@@ -37,6 +37,9 @@ class RunPlan(Contract):
     purpose: str = Field(min_length=1)
     actor: str = Field(min_length=1)
     scope_ref: str = Field(min_length=1)
+    # Opaque subject ids selected from the approved scope for this run. Empty: the run names no subjects
+    # itself (left out of the hash then, so plans written before this field keep their config_hash).
+    subject_ids: tuple[str, ...] = ()
     interval: Interval
     source_ids: tuple[str, ...] = Field(min_length=1)
     modules: tuple[str, ...]
@@ -48,7 +51,8 @@ class RunPlan(Contract):
 
     @model_validator(mode="after")
     def _hash(self) -> "RunPlan":
-        expected = config_hash(self.model_dump(mode="json", exclude={"run_id", "config_hash"}))
+        exclude = {"run_id", "config_hash"} | (set() if self.subject_ids else {"subject_ids"})
+        expected = config_hash(self.model_dump(mode="json", exclude=exclude))
         if self.config_hash and self.config_hash != expected:
             raise ValueError("config_hash does not match plan content")
         object.__setattr__(self, "config_hash", expected)

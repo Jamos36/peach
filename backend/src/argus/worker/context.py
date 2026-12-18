@@ -120,6 +120,15 @@ class Window:
 Meta = Mapping[str, int | float | bool | None]
 
 
+@dataclass(frozen=True)
+class Checkpoint:
+    """A committed window as stored: its cursor (opaque, e.g. a source snapshot marker) and count metadata."""
+
+    window: Window
+    cursor: str | None
+    meta: Mapping[str, int | float | bool | None]
+
+
 def dir_bytes(path: Path) -> int:
     """Measured bytes of regular files under `path` (symlinks are not followed)."""
     total = 0
@@ -226,6 +235,35 @@ class JobContext:
                          "expires_at, meta_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                          (self.job_id, window.source_id, ts(window.start), ts(window.end), cursor, ts(now),
                           retention_expiry(conn, "checkpoints", now), json.dumps(dict(meta), sort_keys=True)))
+        return True
+
+    def checkpoints(self, source_id: str) -> list["Checkpoint"]:
+        """Committed windows of one source (any attempt), ordered by start, with their cursor and counts."""
+        with self._worker.db.transaction() as conn:
+            rows = conn.execute("SELECT window_start, window_end, cursor, meta_json FROM checkpoints "
+                                "WHERE job_id = ? AND source_id = ? ORDER BY window_start",
+                                (self.job_id, source_id)).fetchall()
+        return [Checkpoint(Window(source_id, datetime.fromisoformat(r[0]), datetime.fromisoformat(r[1])), r[2],
+                           json.loads(r[3]) if r[3] else {}) for r in rows]
+
+    def uncommit_window(self, window: Window) -> bool:
+        """Remove a committed window so it is processed again (e.g. its source snapshot changed). Fenced by the
+        leases like commit_window. Returns False if it was not committed."""
+        w = self._worker
+        now = w.clock()
+        with w.db.transaction() as conn:
+            if conn.execute("SELECT 1 FROM checkpoints WHERE job_id = ? AND source_id = ? AND window_start = ?",
+                            (self.job_id, *window.key)).fetchone() is None:
+                return False
+            cur = conn.execute(
+                "UPDATE jobs SET windows_committed = windows_committed - 1, lease_expires_at = ?, updated_at = ? "
+                "WHERE id = ? AND state = ? AND lease_owner = ? AND windows_committed > 0 AND "
+                "EXISTS (SELECT 1 FROM worker_lease WHERE instance_id = ?)",
+                (ts(now + w.lease), ts(now), self.job_id, JobState.running, w.instance_id, w.instance_id))
+            if cur.rowcount != 1:
+                raise LeaseLost
+            conn.execute("DELETE FROM checkpoints WHERE job_id = ? AND source_id = ? AND window_start = ?",
+                         (self.job_id, *window.key))
         return True
 
     def set_windows_total(self, total: int) -> None:

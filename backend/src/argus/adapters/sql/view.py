@@ -97,6 +97,10 @@ class Templates:
         where, params = self._scope(subjects, lo, hi)
         return f"SELECT COUNT(*) FROM {self.rel}{where}", params
 
+    def snapshot(self, subjects: tuple[str, ...], lo: datetime, hi: datetime) -> tuple[str, Params]:
+        where, params = self._scope(subjects, lo, hi)
+        return f"SELECT COUNT(*), MIN({self.tb}), MAX({self.tb}), MAX({self.ts}) FROM {self.rel}{where}", params
+
     def count_by_subject(self, subjects: tuple[str, ...], lo: datetime, hi: datetime) -> tuple[str, Params]:
         where, params = self._scope(subjects, lo, hi)
         return f"SELECT {self.subj}, COUNT(*) FROM {self.rel}{where} GROUP BY {self.subj}", params

@@ -3,6 +3,7 @@ SQL Server drivers. Usage: check_view() before approval -> SqlViewAdapter(source
 
 from .adapter import ADAPTER, SqlSession, SqlUnavailable, SqlViewAdapter, check_view
 from .dialects import DIALECTS, Dialect, SqlOptions, dialect_availability
+from .factory import from_source_config
 from .view import ApprovedView, Templates, ViewCheck, check_columns
 
 __all__ = [
@@ -19,4 +20,5 @@ __all__ = [
     "check_columns",
     "check_view",
     "dialect_availability",
+    "from_source_config",
 ]

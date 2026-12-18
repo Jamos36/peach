@@ -28,7 +28,15 @@ from pathlib import Path
 import polars as pl
 
 from argus.adapters.file_export import FieldMapping, FileExportAdapter, FileFormat, ImportBounds, stage_file
-from argus.contracts import Budgets, CoverageRecord, CoverageState, Interval, SourceAdapter, SourceRequest
+from argus.contracts import (
+    Budgets,
+    CoverageRecord,
+    CoverageState,
+    Interval,
+    Page,
+    SourceAdapter,
+    SourceRequest,
+)
 from argus.settings import Settings
 from argus.worker import (
     BudgetExhausted,
@@ -46,6 +54,7 @@ from argus.worker import (
 from .buffer import WindowBuffer
 from .features import ACTION_DAYS, SUBJECT_DAYS, write_window
 from .schema import to_frame
+from .throttle import ThrottlePolicy
 
 KIND = "investigation.single_source"
 
@@ -63,6 +72,9 @@ class SourceBinding:
     subject_refs: tuple[str, ...]
     fields: tuple[str, ...]
     tenant: str | None = None
+    # Planner (04B) settings from the source configuration; None: not throttled / days are never split.
+    throttle: ThrottlePolicy | None = None
+    max_window_rows: int | None = None  # split a day whose aggregate count exceeds this into equal sub-windows
 
 
 Binder = Callable[[JobContext, str], SourceBinding]
@@ -114,33 +126,52 @@ def _invalid_reason(source_id: str, subjects: tuple[str, ...], window: Window) -
 
 
 async def _stream(ctx: JobContext, b: SourceBinding, request: SourceRequest, window: Window, buf: WindowBuffer,
-                  tally: _Tally, batch_rows: int) -> None:
+                  tally: _Tally, batch_rows: int, hooks: "PageHooks") -> None:
     reason = _invalid_reason(window.source_id, b.subject_refs, window)
-    async for page in b.adapter.stream_pages(request):
-        ctx.raise_if_cancelled()
-        ctx.spend("rows", page.counts.returned)
-        if page.counts.rejected is None:
-            tally.source_rejected = None
-        elif page.counts.rejected:
-            tally.source_rejected = None if tally.source_rejected is None else \
-                tally.source_rejected + page.counts.rejected
-            tally.mark(None, _S.unknown, "source_rejected_rows")
-        if page.truncated:
-            tally.truncated = True
-            tally.mark(None, _S.truncated, "source_truncated")
-        tally.source_coverage(page.coverage, window)
-        for i in range(0, len(page.events), batch_rows):
-            df = to_frame(page.events[i:i + batch_rows]).with_columns(reason.alias("_invalid"))
-            bad = df.filter(pl.col("_invalid").is_not_null())
-            for subject, why in bad.select("subject_ref", "_invalid").iter_rows():
-                tally.invalid[why] += 1
-                tally.mark(subject if subject in b.subject_refs else None, _S.unknown, f"invalid_{why}")
-            good = df.filter(pl.col("_invalid").is_null()).drop("_invalid")
-            if good.height:
-                buf.add(good)
+    pages = b.adapter.stream_pages(request)
+    try:
+        while True:
+            if hooks.before_page is not None:
+                hooks.before_page()
+            try:
+                page = await anext(pages)
+            except StopAsyncIteration:
+                break
+            ctx.raise_if_cancelled()
+            if hooks.after_page is not None:
+                hooks.after_page(page)
+            _take_page(ctx, b, page, window, buf, tally, batch_rows, reason)
+    finally:
+        if (aclose := getattr(pages, "aclose", None)) is not None:
+            await aclose()
 
 
-def _subject_days(window: Window, subjects: tuple[str, ...], counts: pl.DataFrame, tally: _Tally) -> pl.DataFrame:
+def _take_page(ctx: JobContext, b: SourceBinding, page: Page, window: Window, buf: WindowBuffer, tally: _Tally,
+               batch_rows: int, reason: pl.Expr) -> None:
+    ctx.spend("rows", page.counts.returned)
+    if page.counts.rejected is None:
+        tally.source_rejected = None
+    elif page.counts.rejected:
+        tally.source_rejected = None if tally.source_rejected is None else \
+            tally.source_rejected + page.counts.rejected
+        tally.mark(None, _S.unknown, "source_rejected_rows")
+    if page.truncated:
+        tally.truncated = True
+        tally.mark(None, _S.truncated, "source_truncated")
+    tally.source_coverage(page.coverage, window)
+    for i in range(0, len(page.events), batch_rows):
+        df = to_frame(page.events[i:i + batch_rows]).with_columns(reason.alias("_invalid"))
+        bad = df.filter(pl.col("_invalid").is_not_null())
+        for subject, why in bad.select("subject_ref", "_invalid").iter_rows():
+            tally.invalid[why] += 1
+            tally.mark(subject if subject in b.subject_refs else None, _S.unknown, f"invalid_{why}")
+        good = df.filter(pl.col("_invalid").is_null()).drop("_invalid")
+        if good.height:
+            buf.add(good)
+
+
+def _subject_days(window: Window, subjects: tuple[str, ...], counts: pl.DataFrame, tally: _Tally,
+                  snapshot: str | None = None, plan_reason: str | None = None) -> pl.DataFrame:
     by = {r["subject_ref"]: r for r in counts.iter_rows(named=True)}
     rows = []
     for s in subjects:
@@ -149,34 +180,51 @@ def _subject_days(window: Window, subjects: tuple[str, ...], counts: pl.DataFram
         ok = state is _S.examined
         rows.append((window.source_id, window.start, window.end, s, seen["events"] if ok else None,
                      seen["events"], seen["unique_resources"] if ok else None, seen["mapping_versions"],
-                     state.value, why))
+                     state.value, why, "detailed", plan_reason, snapshot))
     return pl.DataFrame(rows, schema=SUBJECT_DAYS, orient="row")
 
 
-def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, windows: list[Window],
-                   batch_rows: int, memory_bytes: int) -> tuple[int, int]:
-    """Process uncommitted windows of one source. Returns (failed windows, incomplete subject-days)."""
-    failed = incomplete = 0
+@dataclass(frozen=True)
+class PageHooks:
+    """Called around every page fetch of a detailed scan (the planner's throttle, budgets and backoff)."""
+
+    before_page: Callable[[], None] | None = None  # may raise a JobStop (e.g. a source budget is exhausted)
+    after_page: Callable[[Page], None] | None = None
+    on_error: Callable[[Exception], None] | None = None  # a source failure (the window becomes a gap)
+
+
+@dataclass(frozen=True)
+class WindowScan:
+    subject_days: pl.DataFrame
+    action_days: pl.DataFrame
+    failed: bool  # the source failed: a gap, never committed
+    gaps: int  # subject-days not examined
+    meta: dict[str, int | float | bool | None]  # checkpoint counts
+
+
+def row_budget(ctx: JobContext) -> Budgets:
+    """Request budget carrying the job's remaining max_rows; BudgetExhausted when none is left."""
     max_rows = ctx.plan.budgets.max_rows
-    for n, w in enumerate(windows):
-        ctx.raise_if_cancelled()
-        if ctx.is_committed(w):
-            continue
-        budget = Budgets()
-        if max_rows is not None:
-            left = max_rows - ctx.spent("rows")
-            if left <= 0:
-                raise BudgetExhausted
-            budget = Budgets(max_rows=left)
-        request = SourceRequest(run_id=ctx.run_id, source_id=source_id, subject_refs=binding.subject_refs,
-                                tenant=binding.tenant, fields=binding.fields,
-                                interval=Interval(start=w.start, end=w.end), budget=budget, page_size=batch_rows)
-        buf = WindowBuffer(ctx.scratch_dir / "pipeline" / "spill" / f"w{n}",
-                           memory_bytes, ctx.check_scratch)
-        tally = _Tally(binding.subject_refs)
-        ctx.spend("source_requests", 1)
+    if max_rows is None:
+        return Budgets()
+    left = max_rows - ctx.spent("rows")
+    if left <= 0:
+        raise BudgetExhausted
+    return Budgets(max_rows=left)
+
+
+def scan_window(ctx: JobContext, binding: SourceBinding, w: Window, spill_name: str, batch_rows: int,
+                memory_bytes: int, budget: Budgets, hooks: PageHooks = PageHooks(), *,
+                snapshot: str | None = None, plan_reason: str | None = None) -> WindowScan:
+    """Stream one window of one source through the buffer and summarize it. Does not commit."""
+    request = SourceRequest(run_id=ctx.run_id, source_id=w.source_id, subject_refs=binding.subject_refs,
+                            tenant=binding.tenant, fields=binding.fields,
+                            interval=Interval(start=w.start, end=w.end), budget=budget, page_size=batch_rows)
+    buf = WindowBuffer(ctx.scratch_dir / "pipeline" / "spill" / spill_name, memory_bytes, ctx.check_scratch)
+    tally = _Tally(binding.subject_refs)
+    try:
         try:
-            asyncio.run(_stream(ctx, binding, request, w, buf, tally, batch_rows))
+            asyncio.run(_stream(ctx, binding, request, w, buf, tally, batch_rows, hooks))
         except Cancelled:
             with contextlib.suppress(Exception):
                 asyncio.run(binding.adapter.cancel(ctx.run_id))
@@ -186,22 +234,38 @@ def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, wind
         except Exception as e:  # noqa: BLE001 - a source failure is a gap; only the type name is logged
             ctx.log("pipeline.window_failed", error_type=type(e).__name__)
             tally.mark(None, _S.failed, "source_error")
-        try:
-            counts, actions = buf.summarize()
-        finally:
-            shutil.rmtree(buf.spill_dir, ignore_errors=True)  # spill parts never outlive their window
-        subject_days = _subject_days(w, binding.subject_refs, counts, tally)
-        action_days = actions.with_columns(pl.lit(source_id).alias("source_id"),
-                                           pl.lit(w.start).cast(ACTION_DAYS["window_start"]).alias("window_start"))
-        write_window(ctx, w, subject_days, action_days)
-        gaps = subject_days.filter(pl.col("coverage_state") != _S.examined.value).height
-        if any(st in _FAILED for st, _ in tally.state.values()):
+            if hooks.on_error is not None:
+                hooks.on_error(e)
+        counts, actions = buf.summarize()
+    finally:
+        shutil.rmtree(buf.spill_dir, ignore_errors=True)  # spill parts never outlive their window
+    subject_days = _subject_days(w, binding.subject_refs, counts, tally, snapshot, plan_reason)
+    action_days = actions.with_columns(pl.lit(w.source_id).alias("source_id"),
+                                       pl.lit(w.start).cast(ACTION_DAYS["window_start"]).alias("window_start"))
+    gaps = subject_days.filter(pl.col("coverage_state") != _S.examined.value).height
+    meta = {"events": int(counts["events"].sum()), "invalid_rows": tally.invalid.total(),
+            "source_rejected": tally.source_rejected, "subjects": len(binding.subject_refs),
+            "subjects_incomplete": gaps, "truncated": tally.truncated, "spilled": buf.spilled}
+    return WindowScan(subject_days, action_days, any(st in _FAILED for st, _ in tally.state.values()), gaps, meta)
+
+
+def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, windows: list[Window],
+                   batch_rows: int, memory_bytes: int) -> tuple[int, int]:
+    """Process uncommitted windows of one source. Returns (failed windows, incomplete subject-days)."""
+    failed = incomplete = 0
+    for n, w in enumerate(windows):
+        ctx.raise_if_cancelled()
+        if ctx.is_committed(w):
+            continue
+        budget = row_budget(ctx)
+        ctx.spend("source_requests", 1)
+        scan = scan_window(ctx, binding, w, f"w{n}", batch_rows, memory_bytes, budget)
+        write_window(ctx, w, scan.subject_days, scan.action_days)
+        if scan.failed:
             failed += 1
             continue
-        incomplete += gaps
-        ctx.commit_window(w, {"events": int(counts["events"].sum()), "invalid_rows": tally.invalid.total(),
-                              "source_rejected": tally.source_rejected, "subjects": len(binding.subject_refs),
-                              "subjects_incomplete": gaps, "truncated": tally.truncated, "spilled": buf.spilled})
+        incomplete += scan.gaps
+        ctx.commit_window(w, scan.meta)
     return failed, incomplete
 
 

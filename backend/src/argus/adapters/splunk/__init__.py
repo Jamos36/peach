@@ -2,5 +2,6 @@
 result-limit detection. Configuration: docs/sources/splunk.md."""
 
 from .adapter import ADAPTER, SearchTemplate, SplunkAdapter, SplunkOptions, quote
+from .factory import SplunkDefinition, from_source_config
 
-__all__ = ["ADAPTER", "SearchTemplate", "SplunkAdapter", "SplunkOptions", "quote"]
+__all__ = ["ADAPTER", "SearchTemplate", "SplunkAdapter", "SplunkDefinition", "SplunkOptions", "from_source_config", "quote"]

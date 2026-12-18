@@ -7,11 +7,11 @@ const srcAbsent = mod("src-a", { status: "absent", reason: "implementation not i
 
 describe("empty state", () => {
   it.each(["/", "/investigations", "/findings", "/cases"])("%s shows real setup actions and no counters", async (path) => {
-    stubApi({ "/modules": { body: modulesResponse([core, srcAbsent]) } });
+    stubApi({ "/modules": { body: modulesResponse([core, srcAbsent]) }, "/investigations": { body: [] } });
     renderAt(path);
     await screen.findByRole("navigation", { name: "Primary" });
     const main = screen.getByRole("main");
-    expect(within(main).getByRole("link", { name: "Configure a source" }).getAttribute("href")).toBe("/setup/sources");
+    expect((await within(main).findByRole("link", { name: "Configure a source" })).getAttribute("href")).toBe("/setup/sources");
     expect(within(main).getByRole("link", { name: "Enable modules" }).getAttribute("href")).toBe("/settings/modules");
     expect(within(main).getByText(/No source is available/)).toBeTruthy();
     expect(main.textContent).not.toMatch(/\d/);

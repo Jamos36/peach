@@ -3,6 +3,7 @@ import { Route, Routes, useLocation, useParams } from "react-router";
 import type { IconName } from "./components/Icon";
 import { findModule, owningModule, useModules } from "./modules";
 import { Diagnostics } from "./pages/Diagnostics";
+import { InvestigationDetail, InvestigationsList } from "./pages/Investigation";
 import { Models } from "./pages/Models";
 import { ModulesPage } from "./pages/Modules";
 import { ModuleView } from "./pages/ModuleView";
@@ -32,15 +33,16 @@ export interface RouteDef {
   element: ReactNode;
 }
 
-const records = (kind: "investigations" | "findings" | "alerts" | "cases") => <Records kind={kind} />;
+const records = (kind: "findings" | "alerts" | "cases") => <Records kind={kind} />;
 const moduleView = (id: string, label: string) => <ModuleView moduleId={id} title={label} />;
 
 // Core routes without their own manifest entry (findings, cases, sources, modules, diagnostics) fall under the
 // core module's "/" route and show their real empty state.
 export const ROUTES: RouteDef[] = [
   { path: "/", module: "core", label: "Overview", icon: "overview", nav: "work", element: <Overview /> },
-  { path: "/investigations", module: "core", label: "Investigations", icon: "investigations", nav: "work", element: records("investigations") },
+  { path: "/investigations", module: "core", label: "Investigations", icon: "investigations", nav: "work", element: <InvestigationsList /> },
   { path: "/investigations/new", module: "core", label: "New Investigation", icon: "plus", element: <NewInvestigation /> },
+  { path: "/investigations/:jobId", module: "core", label: "Investigation", icon: "investigations", element: <InvestigationDetail /> },
   { path: "/findings", module: "core", label: "Findings", icon: "findings", nav: "work", element: records("findings") },
   { path: "/alerts", module: "alerts", label: "Alerts", icon: "alerts", nav: "work", element: records("alerts") },
   { path: "/cases", module: "core", label: "Cases", icon: "cases", nav: "work", element: records("cases") },

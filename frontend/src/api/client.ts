@@ -135,6 +135,194 @@ export interface DeploymentDiagnostics {
   enabled_modules: string[];
 }
 
+// Cases, scopes and single-source investigations (backend/src/argus/api/{access,scopes,runs,investigations}.py).
+
+export interface CaseView {
+  case_id: string;
+  title: string;
+  owner_id: string;
+  created_at: string;
+}
+
+/** UTC half-open interval [start, end). */
+export interface Interval {
+  start: string;
+  end: string;
+}
+
+export interface Scope {
+  scope_id: string;
+  case_id: string;
+  subject_ids: string[];
+  source_ids: string[];
+  interval: Interval;
+  purpose: string;
+  requested_by: string;
+  requested_at: string;
+  valid_until: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  status: "pending" | "approved" | "expired";
+}
+
+export interface ScopeRequest {
+  subject_ids: string[];
+  source_ids: string[];
+  interval: Interval;
+  purpose: string;
+  valid_until: string;
+}
+
+export interface SourceOption {
+  id: string;
+  kind: string;
+  name: string;
+  module_available: boolean;
+}
+
+/** All optional; null or absent means not set (no implied limit). */
+export interface Budgets {
+  max_queries_per_source?: number | null;
+  max_transfer_bytes_per_source?: number | null;
+  max_rows?: number | null;
+  max_tokens?: number | null;
+  max_elapsed_seconds?: number | null;
+}
+
+export interface SingleSourceDraft {
+  case_id: string;
+  scope_id: string;
+  subject_id: string;
+  source_id: string;
+  reason: string;
+  interval: Interval;
+  budgets: Budgets;
+  test: boolean;
+}
+
+export interface Notice {
+  code: string;
+  message: string;
+}
+
+/** Measured figures; null is unknown, never zero. */
+export interface EstimateView {
+  source_id: string;
+  interval: Interval;
+  windows: number;
+  rows: number | null;
+  transfer_bytes: number | null;
+  queries: number | null;
+  basis: string[];
+  unknown: string[];
+  truncated: boolean;
+  warnings: Notice[];
+  test: boolean;
+}
+
+export type JobState = "draft" | "estimated" | "queued" | "running" | "complete" | "partial" | "paused" | "failed" | "cancelled";
+
+export interface RunPlan {
+  run_id: string;
+  purpose: string;
+  actor: string;
+  scope_ref: string;
+  subject_ids: string[];
+  interval: Interval;
+  source_ids: string[];
+  modules: string[];
+  analysis_mode: string;
+  budgets: Budgets;
+  test: boolean;
+  config_hash: string;
+}
+
+export interface Investigation {
+  job_id: string;
+  run_id: string;
+  plan_hash: string;
+  state: JobState;
+  attempt: number;
+  created_at: string;
+  updated_at: string;
+  reason: string | null;
+  case_id: string;
+  plan: RunPlan;
+  kind: string;
+  error_code: string | null;
+  cancel_requested: boolean;
+  windows_committed: number;
+  windows_total: number | null;
+}
+
+export interface Progress {
+  job_id: string;
+  state: JobState;
+  test: boolean;
+  windows_committed: number;
+  windows_total: number | null;
+  usage: Record<string, number>;
+  error_code: string | null;
+  cancel_requested: boolean;
+  reason: string | null;
+}
+
+export interface WindowCoverage {
+  source_id: string;
+  start: string;
+  end: string;
+  state: "examined" | "incomplete" | "not_committed";
+  committed_at: string | null;
+  events: number | null;
+  invalid_rows: number | null;
+  source_rejected: number | null;
+  subjects_incomplete: number | null;
+  truncated: boolean | null;
+}
+
+export interface CoverageView {
+  job_id: string;
+  state: "available" | "expired";
+  windows: WindowCoverage[];
+}
+
+/** Where a record lives. `url` comes from the source's link template; the server never fetches it. */
+export interface SourceLink {
+  source_id: string;
+  source_event_id: string | null;
+  raw_locator: string | null;
+  url: string | null;
+}
+
+export interface EventRow {
+  timestamp: string;
+  original_offset_minutes: number | null;
+  precision: string;
+  subject_ref: string | null;
+  action: string | null;
+  resource: string | null;
+  outcome: string | null;
+  device_ref: string | null;
+  process_name: string | null;
+  mapping_version: string;
+  link: SourceLink;
+}
+
+export interface EventPage {
+  job_id: string;
+  state: "available" | "expired";
+  reason: string | null;
+  source_id: string;
+  interval: Interval;
+  events: EventRow[];
+  next_cursor: string | null;
+  truncated: boolean;
+  returned: number;
+  matched_total: number | null;
+  withheld: number;
+  warnings: Notice[];
+}
+
 /** The server answered with an error envelope (or an unexpected status). Holds code, message and field paths only. */
 export class ApiError extends Error {
   constructor(
@@ -169,12 +357,22 @@ function fieldPaths(detail: unknown): string[] {
   return Array.isArray(errors) ? errors.map((e) => (e.loc ?? []).join(".")).filter(Boolean) : [];
 }
 
-async function request<T>(method: string, path: string, opts: { body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+interface RequestOpts {
+  body?: unknown;
+  signal?: AbortSignal;
+  headers?: Record<string, string>;
+}
+
+async function request<T>(method: string, path: string, opts: RequestOpts = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/api/v1${path}`, {
       method,
-      headers: { Accept: "application/json", ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      headers: {
+        Accept: "application/json",
+        ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...opts.headers,
+      },
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       signal: opts.signal,
       credentials: "same-origin",
@@ -228,6 +426,32 @@ export const api = {
     request<RetentionPolicy>("PUT", `/settings/retention/${enc(objectType)}`, { body: { days } }),
   moduleSettings: (signal?: AbortSignal) => get<ModuleSettings>("/settings/modules", signal),
   diagnostics: (signal?: AbortSignal) => get<DeploymentDiagnostics>("/settings/diagnostics", signal),
+
+  cases: (signal?: AbortSignal) => get<CaseView[]>("/cases", signal),
+  createCase: (title: string) => request<CaseView>("POST", "/cases", { body: { title } }),
+  caseScopes: (caseId: string, signal?: AbortSignal) => get<Scope[]>(`/cases/${enc(caseId)}/scopes`, signal),
+  requestScope: (caseId: string, body: ScopeRequest) =>
+    request<Scope>("POST", `/cases/${enc(caseId)}/scopes`, { body }),
+  investigationSources: (signal?: AbortSignal) => get<SourceOption[]>("/investigations/sources", signal),
+  estimate: (draft: SingleSourceDraft) => request<EstimateView>("POST", "/investigations/estimate", { body: draft }),
+  /** Repeating `key` with the same draft returns the same run. */
+  launch: (draft: SingleSourceDraft, key: string) =>
+    request<Investigation>("POST", "/investigations/launch", { body: draft, headers: { "Idempotency-Key": key } }),
+  investigations: (signal?: AbortSignal) => get<Investigation[]>("/investigations", signal),
+  investigation: (id: string, signal?: AbortSignal) => get<Investigation>(`/investigations/${enc(id)}`, signal),
+  progress: (id: string, signal?: AbortSignal) => get<Progress>(`/investigations/${enc(id)}/progress`, signal),
+  coverage: (id: string, signal?: AbortSignal) => get<CoverageView>(`/investigations/${enc(id)}/coverage`, signal),
+  events: (id: string, q: { window?: string; cursor?: string; limit?: number }, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (q.window) params.set("window", q.window);
+    if (q.cursor) params.set("cursor", q.cursor);
+    if (q.limit) params.set("limit", String(q.limit));
+    const qs = params.toString();
+    return get<EventPage>(`/investigations/${enc(id)}/events${qs ? `?${qs}` : ""}`, signal);
+  },
+  cancel: (id: string) => request<Investigation>("POST", `/investigations/${enc(id)}/cancel`),
+  resume: (id: string) =>
+    request<Investigation>("POST", `/investigations/${enc(id)}/transitions`, { body: { target: "queued" } }),
 };
 
 /** Code and safe message of any failure, for display. Never includes response bodies or submitted values. */

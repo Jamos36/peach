@@ -91,3 +91,28 @@ def stage_file(
         sha256=h.hexdigest(),
         size=size,
     )
+
+
+@dataclass(frozen=True)
+class InPlaceFile(StagedFile):
+    """The designated export read where it is, without a copy. Only ever opened for reading; cleanup is a no-op
+    (there is nothing of ours to remove and the original must never be touched)."""
+
+    def cleanup(self) -> None:
+        return None
+
+
+def open_in_place(original: Path, *, run_id: str, source_id: str, bounds: ImportBounds) -> InPlaceFile:
+    """Bind the original read-only for connection tests, estimates and event browsing. The snapshot hash is taken
+    now; a later change to the file invalidates cursors bound to it."""
+    original = Path(original)
+    try:
+        st = original.stat()
+    except OSError as e:
+        raise FileRejected("file_unavailable") from e
+    if not original.is_file():
+        raise FileRejected("not_a_regular_file")
+    if st.st_size > bounds.max_file_bytes:
+        raise FileRejected("file_too_large")
+    return InPlaceFile(original=original, path=original, scratch=original, run_id=run_id, source_id=source_id,
+                       sha256=_sha256(original), size=st.st_size)

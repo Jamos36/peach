@@ -12,6 +12,7 @@ from .config import (
     RetryPolicy,
     Timeouts,
 )
+from .factory import from_source_config
 
 __all__ = [
     "ADAPTER",
@@ -25,4 +26,5 @@ __all__ = [
     "RetryPolicy",
     "Timeouts",
     "TokenBucket",
+    "from_source_config",
 ]

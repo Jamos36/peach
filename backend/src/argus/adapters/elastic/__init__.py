@@ -2,5 +2,6 @@
 supported, native counts and composite date-histogram aggregation. Configuration: docs/sources/elastic.md."""
 
 from .adapter import ADAPTER, ElasticAdapter, ElasticOptions
+from .factory import ElasticDefinition, from_source_config
 
-__all__ = ["ADAPTER", "ElasticAdapter", "ElasticOptions"]
+__all__ = ["ADAPTER", "ElasticAdapter", "ElasticDefinition", "ElasticOptions", "from_source_config"]

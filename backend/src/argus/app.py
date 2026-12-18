@@ -7,13 +7,15 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from argus.api import access, install_error_handlers, investigations, routes, settings_routes
+from argus.api import access, install_error_handlers, investigations, routes, runs, scopes, settings_routes
 from argus.auth import is_configured
 from argus.contracts import ErrorEnvelope
 from argus.db import Database
+from argus.jobs.binding import default_factory, make_binder
+from argus.pipeline import KIND, make_runner
 from argus.registry import ModuleRegistry
 from argus.settings import Settings
-from argus.worker import Worker
+from argus.worker import RUNNERS, Worker
 
 # Reachable while unconfigured (no admin yet). Everything else under /api answers setup_required.
 _UNCONFIGURED_OPEN = ("/api/v1/health", "/api/v1/version")
@@ -45,7 +47,7 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # One background worker per process; the database worker lease keeps it to one active per deployment.
-        worker = Worker(settings, app.state.db) if settings.worker_in_process else None
+        worker = Worker(settings, app.state.db, app.state.runners) if settings.worker_in_process else None
         if worker:
             worker.start_thread()
         yield
@@ -59,6 +61,14 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
     app.state.db = Database(settings.database_path)
     app.state.db.migrate()
     app.state.configured = False  # cached once true; admins cannot be removed through the API
+    # Source adapters are built only through this factory (argus.adapters convention), after the scope gate.
+    app.state.adapter_factory = default_factory
+    # Identity directory provider for sources with subject_identity "directory"; none is configured yet.
+    app.state.identity_directory = None
+    binder = make_binder(settings, app.state.db,
+                         factory=lambda *a, **kw: app.state.adapter_factory(*a, **kw),
+                         directory=lambda: app.state.identity_directory() if app.state.identity_directory else None)
+    app.state.runners = {**RUNNERS, KIND: make_runner(settings, binder)}
 
     def configured() -> bool:
         if not app.state.configured:
@@ -76,7 +86,8 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
         return await call_next(request)
 
     install_error_handlers(app)
-    for module in (routes, access, investigations, settings_routes):
+    # runs before investigations: its fixed paths (/investigations/sources) precede /investigations/{job_id}.
+    for module in (routes, access, scopes, runs, investigations, settings_routes):
         app.include_router(module.router)
     dist = settings.frontend_dist
     if dist is not None and (Path(dist) / "index.html").is_file():

@@ -5,6 +5,7 @@ the requested subjects or interval; filtered here, never returned) or rejected (
 """
 
 import asyncio
+import hashlib
 import heapq
 import os
 import re
@@ -198,6 +199,25 @@ class FileExportAdapter:
             truncated=tally.truncated,
             warnings=self._notices(tally),
         )
+
+    async def snapshot(self, request: SourceRequest) -> str | None:
+        """Snapshot marker of this scope (04B): accepted and file-wide rejected row counts plus a SHA-256 over
+        the accepted events in file order (row locators included, provenance excluded). Payload-free; equal
+        markers mean the scope's rows are unchanged. None when the read bound truncates the scan (unseen rows).
+        Raises FileRejected when the staged copy cannot be read."""
+        self._check(request)
+
+        def digest() -> tuple[_Tally, str]:
+            tally, h = _Tally(), hashlib.sha256()
+            for _, e in self._scan(request, tally):
+                h.update(e.model_dump_json(exclude={"provenance"}).encode())
+                h.update(b"\n")
+            return tally, h.hexdigest()
+
+        tally, sha = await asyncio.to_thread(digest)
+        if tally.truncated:
+            return None
+        return f"rows:{tally.per_subject.total()}:rejected:{tally.rejected.total()}:sha256:{sha[:32]}"
 
     async def stream_pages(self, request: SourceRequest) -> AsyncIterator[Page]:
         """Pages ordered by (UTC timestamp, row number). Each page rescans the staged copy and keeps only the

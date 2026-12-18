@@ -6,7 +6,12 @@ subject_days: one row per source x requested subject x UTC day window, gaps incl
     events_observed   rows actually seen (a lower bound when the window is a gap),
     unique_resources  distinct non-null resources, null unless examined,
     mapping_versions  sorted mapping versions seen,
-    coverage_state, coverage_reason   CoverageState value and reason code.
+    coverage_state, coverage_reason   CoverageState value and reason code,
+    examined_by       how the window was examined: "detailed" (rows streamed) or "aggregate" (native/adapter
+                      counts only: events is the aggregate count, events_observed and unique_resources are null),
+    plan_reason       why the planner chose that method (04B; null for the single-source runner),
+    snapshot          source snapshot label (04B): "recorded", "changed" (recomputed because the source changed
+                      since an earlier commit) or "unknown" (the adapter cannot tell); null when not tracked.
 action_days: source_id, window_start, subject_ref, action, events (observed rows; join subject_days for coverage).
 """
 
@@ -28,6 +33,7 @@ SUBJECT_DAYS = {
     "source_id": pl.String(), "window_start": _UTC, "window_end": _UTC, "subject_ref": pl.String(),
     "events": pl.UInt32(), "events_observed": pl.UInt32(), "unique_resources": pl.UInt32(),
     "mapping_versions": pl.List(pl.String()), "coverage_state": pl.String(), "coverage_reason": pl.String(),
+    "examined_by": pl.String(), "plan_reason": pl.String(), "snapshot": pl.String(),
 }
 ACTION_DAYS = {"source_id": pl.String(), "window_start": _UTC, **ACTION_COUNTS}
 
@@ -58,12 +64,24 @@ class Features:
     expired_windows: tuple[tuple[str, str], ...]
 
     def coverage(self) -> tuple[CoverageRecord, ...]:
+        """One record per subject-day. An examined record's reason says how it was examined when that is not a
+        plain detailed scan of a recorded snapshot: examined_by_aggregate, source_changed_recomputed,
+        snapshot_unknown (joined with "+")."""
         return tuple(
             CoverageRecord(source_id=r["source_id"], subject_ref=r["subject_ref"],
                            interval=Interval(start=r["window_start"], end=r["window_end"]), stage=FEATURE_STAGE,
-                           state=CoverageState(r["coverage_state"]), reason=r["coverage_reason"],
+                           state=CoverageState(r["coverage_state"]), reason=_reason(r),
                            processed_records=r["events_observed"])
             for r in self.subject_days.iter_rows(named=True))
+
+
+def _reason(r: dict) -> str | None:
+    if r["coverage_state"] != CoverageState.examined or r["coverage_reason"] is not None:
+        return r["coverage_reason"]
+    labels = [label for label, on in (("examined_by_aggregate", r["examined_by"] == "aggregate"),
+                                      ("source_changed_recomputed", r["snapshot"] == "changed"),
+                                      ("snapshot_unknown", r["snapshot"] == "unknown")) if on]
+    return "+".join(labels) or None
 
 
 def read_features(ctx: JobContext) -> Features:

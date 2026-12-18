@@ -112,5 +112,17 @@
   "status": "site_pending",
   "note": "OpenAI-compatible (Pydantic AI over egress-checked httpx) and configurable REST providers, CA trust required for https, secret refs at call time, task routes with explicit approved fallback only on transport failure, data-class gate before I/O, 3xx blocked, probe + /settings/models/{id}/test, /inference/status. Pydantic AI update-check banner disabled. Site: real internal endpoint, CA, approved routes/classes/budgets. UI follow-up: Models page must preserve fallback_for/rest/probe fields.",
   "evidence": "backend/tests/test_inference_*.py (35 passed)"
+ },
+ "04B": {
+  "owner": "Delta",
+  "status": "review",
+  "note": "investigation.planned runner: aggregate-first per day (survey/deep/exhaustive semantics), dense-day splitting, detailed fallback with reasons, per-source query/transfer budgets (partial with remaining windows), throttle with backoff, snapshot markers (file_export, sql; others unknown) with changed-window recompute. Gated by 04A/03B. Site: real budgets, aggregate vs detailed parity, snapshot reliability.",
+  "evidence": "backend/tests/test_pipeline_planner*.py (22 passed)"
+ },
+ "05A": {
+  "owner": "Keel",
+  "status": "review",
+  "note": "Approved scopes (separate approver), scope check before any adapter construction, read-only estimate, idempotent launch, adapter from_source_config factories with approved definitions, binder with direct/directory identity, live event explorer within frozen scope with source deep links, checkpoint-based coverage, New Investigation and run pages. Gated by 04A. Site: real export, real approver, deep-link templates, directory provider, browser check.",
+  "evidence": "backend/tests/test_runs_single_source.py, test_scopes_api.py, test_adapters_factories.py; frontend 48 tests"
  }
 }

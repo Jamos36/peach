@@ -6,13 +6,15 @@ Nothing here logs, renders or executes record content. Errors carry codes, never
 
 import base64
 import json
+import re
 from collections import Counter
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
-from pydantic import Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from argus.contracts import (
     AggregateBucket,
@@ -342,3 +344,45 @@ async def request_json(client: httpx.AsyncClient, method: str, url: str, **kwarg
     if not isinstance(body, dict):
         raise SourceError("invalid_response", response.status_code)
     return body
+
+
+# --- approved definitions (configuration references) ------------------------------------------------
+
+
+_DEFINITION_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
+
+
+class DefinitionUnavailable(Exception):
+    """The source's approved definition reference is missing, unreadable or invalid. `code` only."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def load_definition[M: BaseModel](options: dict, config_dir: Path, model: type[M]) -> M:
+    """Parse `<config_dir>/sources/<options["definition"]>.json` as `model`. Raises DefinitionUnavailable with
+    definition_unset, definition_invalid_name, definition_missing or definition_invalid (no content echoed)."""
+    name = options.get("definition")
+    if not isinstance(name, str) or not name:
+        raise DefinitionUnavailable("definition_unset")
+    if not _DEFINITION_NAME.match(name) or name in {".", ".."}:
+        raise DefinitionUnavailable("definition_invalid_name")
+    path = Path(config_dir) / "sources" / f"{name}.json"
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        raise DefinitionUnavailable("definition_missing") from None
+    try:
+        return model.model_validate_json(raw)
+    except ValueError:
+        raise DefinitionUnavailable("definition_invalid") from None
+
+
+# Source options read by core (binder, explorer) or the factory, not by adapter connection settings.
+CORE_OPTIONS = frozenset({"definition", "subject_identity", "identity_namespace", "link_template"})
+
+
+def connection_options(options: dict) -> dict:
+    """Options without core keys, for adapters whose option models forbid unknown keys."""
+    return {k: v for k, v in options.items() if k not in CORE_OPTIONS}
