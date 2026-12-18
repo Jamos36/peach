@@ -6,20 +6,17 @@ the requested subjects or interval; filtered here, never returned) or rejected (
 
 import asyncio
 import heapq
-import json
 import os
 import re
 from collections import Counter
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 from pydantic import model_validator
 
 from argus.contracts import (
     CONTRACT_VERSIONS,
-    AggregateBucket,
     AggregateRequest,
     AggregateResult,
     Contract,
@@ -30,28 +27,35 @@ from argus.contracts import (
     EvidenceResult,
     EvidenceStatus,
     HealthStatus,
-    Interval,
     NormalizedEvent,
     Notice,
     Page,
     PageCounts,
-    ProcessInfo,
     Provenance,
     SourceCapabilities,
     SourceHealth,
     SourceRequest,
 )
 
-from .config import FieldMapping, FileFormat, ImportBounds, MappingNotApproved
-from .reader import RowReader, Values
+from ..common import (
+    EPOCH,
+    STAGE,
+    FieldMapping,
+    RecordMapper,
+    Values,
+    bucket_step,
+    explicit_buckets,
+    floor_time,
+    require_approved,
+)
+from .config import FileFormat, ImportBounds
+from .reader import RowReader
 from .staging import FileRejected, StagedFile
 
 ADAPTER = "file_export"
 ADAPTER_VERSION = "0.1.0"
-STAGE = "retrieval"
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_EPOCH = EPOCH
 _US = timedelta(microseconds=1)
-_PIDS = {"process.pid", "process.parent_pid"}
 _LOCATOR = re.compile(r"row:([1-9][0-9]*)")
 
 
@@ -90,22 +94,17 @@ class _Tally:
     truncated: bool = False
 
 
-def _floor(ts: datetime, step: timedelta) -> datetime:
-    return _EPOCH + (ts - _EPOCH) // step * step
-
-
 class FileExportAdapter:
     def __init__(self, staged: StagedFile, fmt: FileFormat, mapping: FieldMapping, bounds: ImportBounds):
-        if not (mapping.approved and mapping.approved_by):
-            raise MappingNotApproved(f"mapping {mapping.mapping_version} is not approved")
+        require_approved(mapping)
         self.staged, self.fmt, self.mapping, self.bounds = staged, fmt, mapping, bounds
-        self._zone = ZoneInfo(mapping.timezone) if mapping.timezone else None
         self._provenance = Provenance(
             adapter=ADAPTER,
             adapter_version=ADAPTER_VERSION,
             retrieved_at=datetime.now(UTC),
             snapshot_ref=f"sha256:{staged.sha256}",
         )
+        self._mapper = RecordMapper(mapping, staged.source_id, self._provenance)
         self._cancelled = False
 
     # --- protocol ---------------------------------------------------------------------------------
@@ -177,14 +176,12 @@ class FileExportAdapter:
 
     async def aggregate(self, request: AggregateRequest) -> AggregateResult:
         self._check(request)
-        if tuple(request.group_by) != ("subject_ref",):
-            raise ValueError("file_export aggregates by subject_ref only")
-        step = timedelta(days=1) if request.bucket == "day" else timedelta(hours=1)
+        step = bucket_step(request)
         tally = _Tally()
         try:
             counts = await asyncio.to_thread(
                 lambda: Counter(
-                    (e.subject_ref, _floor(e.timestamp, step)) for _, e in self._scan(request, tally)
+                    (e.subject_ref, floor_time(e.timestamp, step)) for _, e in self._scan(request, tally)
                 )
             )
         except FileRejected as e:
@@ -194,16 +191,9 @@ class FileExportAdapter:
                 truncated=False,
                 warnings=(self._failure_notice(e.reason),),
             )
-        iv, buckets, t = request.interval, [], _floor(request.interval.start, step)
-        while t < iv.end:
-            bucket_iv = Interval(start=max(t, iv.start), end=min(t + step, iv.end))
-            for s in request.subject_refs:
-                # a truncated scan leaves every bucket's true count unknown
-                count = None if tally.truncated else counts[(s, t)]
-                buckets.append(AggregateBucket(key=(("subject_ref", s),), interval=bucket_iv, count=count))
-            t += step
         return AggregateResult(
-            buckets=tuple(buckets),
+            # a truncated scan leaves every bucket's true count unknown
+            buckets=explicit_buckets(request, counts, complete=not tally.truncated),
             coverage=self._coverage(request, tally),
             truncated=tally.truncated,
             warnings=self._notices(tally),
@@ -339,7 +329,7 @@ class FileExportAdapter:
     ) -> tuple[str, str | NormalizedEvent]:
         if values is None:
             return "rejected", reason or "unreadable"
-        event = self._map(row, values, set(request.fields))
+        event = self._mapper.map(values, set(request.fields), f"row:{row}")
         if isinstance(event, str):
             return "rejected", event
         if event.subject_ref not in request.subject_refs:
@@ -347,69 +337,6 @@ class FileExportAdapter:
         if not request.interval.contains(event.timestamp):
             return "excluded", "outside_interval"
         return "accepted", event
-
-    def _map(self, row: int, values: Values, keep: set[str]) -> NormalizedEvent | str:
-        """Map one row, or return a rejection reason. All mapped values are validated whatever is requested,
-        so accounting does not depend on the requested fields."""
-        m = self.mapping
-        if any(values.get(c) in (None, "") for c in (m.timestamp_field, m.subject_field, *m.required)):
-            return "missing_required"
-        parsed = self._timestamp(values[m.timestamp_field])
-        if isinstance(parsed, str):
-            return parsed
-        subject = values[m.subject_field]
-        if isinstance(subject, dict | list):
-            return "non_scalar_value"
-        out: dict[str, object] = {}
-        for target in sorted(m.fields):
-            v = values.get(m.fields[target])
-            if v is None or v == "":
-                continue
-            if isinstance(v, dict | list):
-                return "non_scalar_value"
-            if target in _PIDS:
-                if isinstance(v, bool) or not (isinstance(v, int) or (isinstance(v, str) and v.isdigit())):
-                    return "invalid_value"
-                v = int(v)
-            elif not isinstance(v, str):
-                v = json.dumps(v)
-            if target.split(".")[0] in keep:
-                out[target] = v
-        process = {k.removeprefix("process."): out.pop(k) for k in list(out) if k.startswith("process.")}
-        ts, offset = parsed
-        return NormalizedEvent(
-            source_id=self.staged.source_id,
-            timestamp=ts,
-            original_offset_minutes=offset,
-            timestamp_precision=m.precision,
-            subject_ref=subject if isinstance(subject, str) else json.dumps(subject),
-            process=ProcessInfo(**process) if process else None,
-            mapping_version=m.mapping_version,
-            provenance=self._provenance,
-            raw_locator=f"row:{row}",
-            **out,
-        )
-
-    def _timestamp(self, value: object) -> tuple[datetime, int] | str:
-        if not isinstance(value, str):
-            return "invalid_timestamp"
-        for fmt in self.mapping.timestamp_formats:
-            try:
-                dt = datetime.fromisoformat(value) if fmt == "iso8601" else datetime.strptime(value, fmt)
-                break
-            except ValueError:
-                continue
-        else:
-            return "invalid_timestamp"
-        if dt.tzinfo is None:
-            if self._zone is None:
-                return "naive_timestamp"  # never assumed UTC
-            early, late = dt.replace(tzinfo=self._zone, fold=0), dt.replace(tzinfo=self._zone, fold=1)
-            if early.utcoffset() != late.utcoffset():
-                back = early.astimezone(UTC).astimezone(self._zone).replace(tzinfo=None)
-                return "ambiguous_local_time" if back == dt else "nonexistent_local_time"
-            dt = early
-        return dt.astimezone(UTC), dt.utcoffset() // timedelta(minutes=1)
 
     def _coverage(
         self, request: SourceRequest, tally: _Tally, *, failure: str | None = None, budget_hit: bool = False

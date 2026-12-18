@@ -1,0 +1,339 @@
+"""Code shared by source adapters: approved field mappings, record mapping, explicit aggregate buckets,
+scope-bound cursors, coverage records and payload-free HTTP errors.
+
+Nothing here logs, renders or executes record content. Errors carry codes, never URLs or response bodies.
+"""
+
+import base64
+import json
+from collections import Counter
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import httpx
+from pydantic import Field, model_validator
+
+from argus.contracts import (
+    AggregateBucket,
+    AggregateRequest,
+    Contract,
+    CoverageRecord,
+    CoverageState,
+    Interval,
+    NormalizedEvent,
+    Precision,
+    ProcessInfo,
+    Provenance,
+    SourceRequest,
+    config_hash,
+)
+from argus.net import EgressDenied
+
+STAGE = "retrieval"
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_PIDS = {"process.pid", "process.parent_pid"}
+
+Values = dict[str, object]
+
+
+class MappingNotApproved(PermissionError):
+    """Import was attempted with a mapping that has no recorded approval."""
+
+
+# NormalizedEvent fields a mapping may fill besides timestamp and subject_ref.
+TARGETS = frozenset(
+    {
+        "source_event_id",
+        "tenant",
+        "device_ref",
+        "action",
+        "resource",
+        "outcome",
+        "process.name",
+        "process.pid",
+        "process.parent_name",
+        "process.parent_pid",
+        "process.command_line",
+    }
+)
+
+
+class FieldMapping(Contract):
+    """Versioned source-field -> NormalizedEvent mapping. Adapters refuse it until approved."""
+
+    id: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    approved: bool
+    approved_by: str | None = None  # approver reference, not a name
+    timestamp_field: str
+    subject_field: str
+    fields: dict[str, str] = Field(default_factory=dict)  # target (see TARGETS) -> source field
+    # "iso8601", "epoch_millis", "epoch_seconds" or strptime patterns, tried in order
+    timestamp_formats: tuple[str, ...] = Field(min_length=1)
+    timezone: str | None = None  # IANA zone applied to naive timestamps
+    timestamps_carry_offset: bool = False  # declare instead of timezone: naive values are then rejected
+    precision: Precision
+    required: tuple[str, ...] = ()  # source fields that must be non-empty (timestamp and subject always are)
+
+    @model_validator(mode="after")
+    def _check(self) -> "FieldMapping":
+        if self.approved and not self.approved_by:
+            raise ValueError("an approved mapping must reference its approver")
+        if (self.timezone is None) == (not self.timestamps_carry_offset):
+            raise ValueError("declare exactly one of timezone or timestamps_carry_offset")
+        if self.timezone is not None:
+            try:
+                ZoneInfo(self.timezone)
+            except (ZoneInfoNotFoundError, ValueError) as e:
+                raise ValueError("unknown IANA timezone") from e
+        if unknown := set(self.fields) - TARGETS:
+            raise ValueError(f"unknown mapping targets: {sorted(unknown)}")
+        return self
+
+    @property
+    def mapping_version(self) -> str:
+        return f"{self.id}:{self.version}"
+
+    @property
+    def columns(self) -> set[str]:
+        return {self.timestamp_field, self.subject_field, *self.fields.values(), *self.required}
+
+    def source_fields(self, requested: Iterable[str]) -> list[str]:
+        """Source fields needed for the requested targets (always timestamp, subject and required)."""
+        keep = set(requested)
+        wanted = {self.timestamp_field, self.subject_field, *self.required}
+        wanted |= {src for target, src in self.fields.items() if target.split(".")[0] in keep}
+        return sorted(wanted)
+
+
+def require_approved(mapping: FieldMapping) -> None:
+    if not (mapping.approved and mapping.approved_by):
+        raise MappingNotApproved(f"mapping {mapping.mapping_version} is not approved")
+
+
+class RecordMapper:
+    """Maps one record's values to a NormalizedEvent, or returns a rejection reason code."""
+
+    def __init__(self, mapping: FieldMapping, source_id: str, provenance: Provenance):
+        require_approved(mapping)
+        self.mapping, self.source_id, self.provenance = mapping, source_id, provenance
+        self._zone = ZoneInfo(mapping.timezone) if mapping.timezone else None
+
+    def map(self, values: Values, keep: set[str], locator: str | None) -> NormalizedEvent | str:
+        """All present mapped values are validated whatever is requested, so accounting does not depend on
+        the requested fields; only requested targets are kept."""
+        m = self.mapping
+        if any(values.get(c) in (None, "") for c in (m.timestamp_field, m.subject_field, *m.required)):
+            return "missing_required"
+        parsed = self.timestamp(values[m.timestamp_field])
+        if isinstance(parsed, str):
+            return parsed
+        subject = values[m.subject_field]
+        if isinstance(subject, dict | list):
+            return "non_scalar_value"
+        out: dict[str, object] = {}
+        for target in sorted(m.fields):
+            v = values.get(m.fields[target])
+            if v is None or v == "":
+                continue
+            if isinstance(v, dict | list):
+                return "non_scalar_value"
+            if target in _PIDS:
+                if isinstance(v, bool) or not (isinstance(v, int) or (isinstance(v, str) and v.isdigit())):
+                    return "invalid_value"
+                v = int(v)
+            elif not isinstance(v, str):
+                v = json.dumps(v)
+            if target.split(".")[0] in keep:
+                out[target] = v
+        process = {k.removeprefix("process."): out.pop(k) for k in list(out) if k.startswith("process.")}
+        ts, offset = parsed
+        return NormalizedEvent(
+            source_id=self.source_id,
+            timestamp=ts,
+            original_offset_minutes=offset,
+            timestamp_precision=m.precision,
+            subject_ref=subject if isinstance(subject, str) else json.dumps(subject),
+            process=ProcessInfo(**process) if process else None,
+            mapping_version=m.mapping_version,
+            provenance=self.provenance,
+            raw_locator=locator,
+            **out,
+        )
+
+    def timestamp(self, value: object) -> tuple[datetime, int] | str:
+        dt = None
+        for fmt in self.mapping.timestamp_formats:
+            if fmt in ("epoch_millis", "epoch_seconds"):
+                dt = _epoch(value, 1000 if fmt == "epoch_millis" else 1)
+            elif isinstance(value, str):
+                try:
+                    dt = datetime.fromisoformat(value) if fmt == "iso8601" else datetime.strptime(value, fmt)
+                except ValueError:
+                    dt = None
+            if dt is not None:
+                break
+        else:
+            return "invalid_timestamp"
+        if dt.tzinfo is None:
+            if self._zone is None:
+                return "naive_timestamp"  # never assumed UTC
+            early, late = dt.replace(tzinfo=self._zone, fold=0), dt.replace(tzinfo=self._zone, fold=1)
+            if early.utcoffset() != late.utcoffset():
+                back = early.astimezone(UTC).astimezone(self._zone).replace(tzinfo=None)
+                return "ambiguous_local_time" if back == dt else "nonexistent_local_time"
+            dt = early
+        return dt.astimezone(UTC), dt.utcoffset() // timedelta(minutes=1)
+
+
+def _epoch(value: object, per_second: int) -> datetime | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        try:
+            value = int(value) if value.isdigit() else float(value)
+        except ValueError:
+            return None
+    if not isinstance(value, int | float):
+        return None
+    try:
+        whole, frac = divmod(value, per_second)
+        return EPOCH + timedelta(seconds=whole, microseconds=round(frac * 1_000_000 / per_second))
+    except (OverflowError, ValueError):
+        return None
+
+
+def flatten(doc: object, prefix: str = "") -> Values:
+    """Nested JSON object -> dotted keys ("a": {"b": 1} -> "a.b"). Lists stay values (rejected if mapped)."""
+    out: Values = {}
+    if not isinstance(doc, dict):
+        return out
+    for k, v in doc.items():
+        key = f"{prefix}{k}"
+        if isinstance(v, dict):
+            out.update(flatten(v, key + "."))
+        else:
+            out[key] = v
+    return out
+
+
+# --- aggregation -----------------------------------------------------------------------------------
+
+
+def bucket_step(request: AggregateRequest) -> timedelta:
+    if tuple(request.group_by) != ("subject_ref",):
+        raise ValueError("aggregation is by subject_ref only")
+    return timedelta(days=1) if request.bucket == "day" else timedelta(hours=1)
+
+
+def floor_time(ts: datetime, step: timedelta) -> datetime:
+    return EPOCH + (ts - EPOCH) // step * step
+
+
+def explicit_buckets(
+    request: AggregateRequest, counts: Counter[tuple[str, datetime]], complete: bool
+) -> tuple[AggregateBucket, ...]:
+    """Every subject x UTC bucket of the interval, clipped to it. Absent buckets are 0 only when the count is
+    complete; otherwise every count is unknown (None)."""
+    step = bucket_step(request)
+    iv, out, t = request.interval, [], floor_time(request.interval.start, step)
+    while t < iv.end:
+        bucket_iv = Interval(start=max(t, iv.start), end=min(t + step, iv.end))
+        for s in request.subject_refs:
+            out.append(
+                AggregateBucket(
+                    key=(("subject_ref", s),), interval=bucket_iv, count=counts[(s, t)] if complete else None
+                )
+            )
+        t += step
+    return tuple(out)
+
+
+# --- coverage and cursors --------------------------------------------------------------------------
+
+
+def coverage(
+    request: SourceRequest, state: CoverageState, reason: str | None = None, per_subject: Counter | None = None
+) -> tuple[CoverageRecord, ...]:
+    """One record per requested subject. processed_records is None (unknown) unless per_subject is given."""
+    return tuple(
+        CoverageRecord(
+            source_id=request.source_id,
+            subject_ref=s,
+            interval=request.interval,
+            stage=STAGE,
+            state=state,
+            reason=reason,
+            processed_records=None if per_subject is None else per_subject[s],
+        )
+        for s in request.subject_refs
+    )
+
+
+def scope_key(request: SourceRequest) -> str:
+    """Hash of everything that bounds a request's result set. A cursor only resumes the same scope."""
+    scope = request.model_dump(mode="json", include={"run_id", "source_id", "subject_refs", "tenant", "fields",
+                                                     "interval"})
+    return config_hash(scope)[:32]
+
+
+def encode_cursor(request: SourceRequest, state: dict) -> str:
+    raw = json.dumps({"scope": scope_key(request), **state}, separators=(",", ":"), sort_keys=True)
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def decode_cursor(request: SourceRequest, cursor: str) -> dict:
+    try:
+        state = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        if not isinstance(state, dict) or state.pop("scope") != scope_key(request):
+            raise ValueError
+    except (ValueError, KeyError, TypeError) as e:
+        raise ValueError("cursor does not belong to this request scope") from e
+    return state
+
+
+# --- HTTP ------------------------------------------------------------------------------------------
+
+
+class SourceError(Exception):
+    """Source call failed. `code` is safe to show and store; no URL, query or response body is kept.
+    `error_type` is the source's own error class name when it reports one (e.g. Elasticsearch error.type)."""
+
+    def __init__(self, code: str, status: int | None = None, error_type: str | None = None):
+        super().__init__(code)
+        self.code, self.status, self.error_type = code, status, error_type
+
+
+def _error_type(response: httpx.Response) -> str | None:
+    try:
+        err = response.json().get("error")
+    except (ValueError, AttributeError):
+        return None
+    t = err.get("type") if isinstance(err, dict) else None
+    return t if isinstance(t, str) and t.replace("_", "").isalnum() else None
+
+
+async def request_json(client: httpx.AsyncClient, method: str, url: str, **kwargs) -> dict:
+    """One request; returns the JSON object body or raises SourceError with a payload-free code."""
+    try:
+        response = await client.request(method, url, **kwargs)
+    except EgressDenied:
+        raise SourceError("egress_denied") from None
+    except httpx.TimeoutException:
+        raise SourceError("timeout") from None
+    except httpx.HTTPError:
+        raise SourceError("transport_error") from None
+    if response.status_code in (401, 403):
+        raise SourceError("unauthorized", response.status_code)
+    if response.status_code == 404:
+        raise SourceError("not_found", 404, _error_type(response))
+    if response.status_code >= 400:
+        raise SourceError(f"http_{response.status_code}", response.status_code, _error_type(response))
+    try:
+        body = response.json()
+    except ValueError:
+        raise SourceError("invalid_response", response.status_code) from None
+    if not isinstance(body, dict):
+        raise SourceError("invalid_response", response.status_code)
+    return body
