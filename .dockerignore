@@ -1,0 +1,19 @@
+# Allowlist: the build context holds only what the image build needs. Everything else (.claude dev tools,
+# .git, tests, docs, deploy supply caches, local state, *.sqlite, .env, node_modules) never reaches the
+# builder, and the hygiene scan in the Dockerfile checks what does.
+*
+!backend/pyproject.toml
+!backend/src/
+!frontend/
+!deploy/requirements-runtime.txt
+!deploy/inventory/inventory.json
+**/__pycache__
+**/*.pyc
+**/.env
+**/*.sqlite
+**/*.sqlite3
+**/*.db
+**/*.duckdb
+frontend/node_modules
+frontend/dist
+frontend/coverage

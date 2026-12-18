@@ -30,17 +30,18 @@ linux aarch64.
 
 ## 2. Target host: runtime mounts (outside the image, survive container replacement)
 
+Fixed by task 01A; details and host preparation in `docs/ops/deploy.md`.
+
 | Container path | Host path (suggested) | Mode | Contents |
 |---|---|---|---|
-| `/etc/argus/config/` | `/srv/argus/config/` | read-only | Site configuration (budgets, retention, sources, model routes). No production defaults ship in the image. |
-| `/run/secrets/argus/` | `/srv/argus/secrets/` (mode 0700, files 0400) | read-only | One file per secret, referenced by name in config; never stored in the database or image. |
-| `/etc/argus/ca/ca-bundle.pem` | `/srv/argus/ca/ca-bundle.pem` | read-only | Internal CA bundle for TLS to sources and model routes. |
-| `/var/lib/argus/` | `/srv/argus/data/` | read-write | SQLite durable state and analyst-selected findings. Back this up. |
-| `/var/lib/argus/scratch/` | `/srv/argus/scratch/` (size-limited volume) | read-write | Per-job Polars/DuckDB spill; deleted on job completion, cancellation or recovery. Never backed up. |
-| `/opt/argus/frameworks/` | `/opt/argus-supply/frameworks/` | read-only | Framework snapshots for import (13A). |
-| `/opt/argus/models/tiktoken/` | `/opt/argus-supply/models/tiktoken/` | read-only | Only if used. |
+| `/var/argus/config/` | `/srv/argus/config/` | read-only | Site configuration (budgets, retention, sources, model routes). No production defaults ship in the image. |
+| `/var/argus/secrets/` | `/srv/argus/secrets/` (mode 0750, files 0440, group 10001) | read-only | One file per secret, referenced by name in config; never stored in the database or image. |
+| `/var/argus/findings/` | `/srv/argus/findings/` | read-write | Analyst-selected findings and exports. Back this up. |
+| `/var/argus/state/` | `/srv/argus/state/` | read-write | SQLite durable state. Back this up with findings. |
+| `/var/argus/scratch/` | tmpfs, `size=$ARGUS_SCRATCH_SIZE` (or a size-limited filesystem) | read-write | Per-job Polars/DuckDB spill; deleted on job completion, cancellation or recovery. Never backed up. |
 
-Final mount paths are fixed by task 01A (`Dockerfile`, `compose.yaml`); update this table there.
+Internal CA bundle, framework snapshots and tiktoken files get mount paths when their tasks (20A, 13A, 07A)
+add the matching settings.
 
 ## 3. Who verifies, and how
 
@@ -65,8 +66,8 @@ for e in inv["entries"]:
 EOF
 ```
 
-The build itself enforces hashes: install with `uv sync --frozen --offline` (or
-`pip install --no-index --find-links /opt/argus-supply/wheels/runtime --require-hashes -r <exported requirements>`),
+The image build (`Dockerfile`) enforces hashes: it runs
+`pip install --no-index --require-hashes -r deploy/requirements-runtime.txt` (exported from `uv.lock`),
 so a wheel that does not match the lock fails the build.
 
 npm (after 02A): `npm ci --offline` verifies each tarball against `integrity` in

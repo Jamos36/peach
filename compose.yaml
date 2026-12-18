@@ -1,0 +1,40 @@
+# ARGUS on one Docker host (task 01A). Runbook: docs/ops/deploy.md.
+# Required before `docker compose up -d`:
+#   ARGUS_HOST_ROOT     host directory holding config/ secrets/ findings/ state/ (e.g. /srv/argus)
+#   ARGUS_SCRATCH_SIZE  bound for per-job scratch, e.g. 4g (site budget; no default ships)
+# Optional: ARGUS_VERSION (image tag), ARGUS_BIND (host address, default 127.0.0.1), ARGUS_PORT (8000).
+# Updates are manual: load the new image, change ARGUS_VERSION, `docker compose up -d`. No updater runs.
+name: argus
+
+services:
+  argus:
+    image: argus:${ARGUS_VERSION:-0.1.0}
+    pull_policy: never
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "${ARGUS_BIND:-127.0.0.1}:${ARGUS_PORT:-8000}:8000"
+    environment:
+      ARGUS_EGRESS_ALLOWLIST: "[]"   # application-level egress allowlist; empty denies all
+    volumes:
+      - {type: bind, source: "${ARGUS_HOST_ROOT:?set ARGUS_HOST_ROOT}/config", target: /var/argus/config, read_only: true}
+      - {type: bind, source: "${ARGUS_HOST_ROOT}/secrets", target: /var/argus/secrets, read_only: true}
+      - {type: bind, source: "${ARGUS_HOST_ROOT}/findings", target: /var/argus/findings}
+      - {type: bind, source: "${ARGUS_HOST_ROOT}/state", target: /var/argus/state}
+    tmpfs:
+      # Bounded scratch (memory-backed). For a disk-backed bound see docs/ops/deploy.md "Scratch".
+      - "/var/argus/scratch:size=${ARGUS_SCRATCH_SIZE:?set ARGUS_SCRATCH_SIZE},uid=10001,gid=10001,mode=0700"
+      - "/tmp:size=64m,mode=1777"
+    networks: [argus]
+
+networks:
+  # Public egress denied by default: no NAT for this bridge, so container traffic cannot leave the host.
+  # Ports still publish (an `internal: true` network would drop them). Opening routes to internal sources
+  # and model servers is a site step: docs/ops/deploy.md "Egress".
+  argus:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: argus0
+      com.docker.network.bridge.enable_ip_masquerade: "false"
