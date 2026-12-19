@@ -7,7 +7,7 @@ import sqlite3
 
 import pytest
 from test_discovery_api import ANALYTICS, API, DAY, dev, make_env
-from test_rules_api import MODULES, Ctx, Spy, create, definition, edit, propose, shadow_ready
+from test_rules_api import MODULES, Ctx, Spy, create, definition, edit, propose, race, shadow_ready
 
 from argus.alerts.rollout import evaluate_job, with_rollout
 from argus.analytics.store import store
@@ -421,3 +421,28 @@ def test_warnings_can_be_acknowledged(env):
     detail = env.c.get(f"{API}/rollout/rules/{rid}", headers=env.h["user-a"]).json()
     assert detail["warnings"][0]["acknowledged_by"] is not None
     assert env.c.post(f"{API}/rollout/warnings/{wid}/acknowledge", headers=env.h["user-a"]).status_code == 404
+
+
+def test_a_deactivation_racing_a_resume_is_not_undone(env, monkeypatch):
+    """Sentinel M1: resume is a serialized conditional update; it never revives an ended activation."""
+    from argus.rules import rollout
+    rid = active_rule(env)
+    assert env.c.post(f"{API}/rollout/rules/{rid}/pause", json={"reason": "r-1"},
+                      headers=env.h["user-a"]).status_code == 200
+    with env.db.transaction() as conn:
+        approver = conn.execute("SELECT id FROM users WHERE username = 'approver-2'").fetchone()[0]
+
+    def resume_a():
+        with env.db.transaction() as conn:
+            return rollout.resume(conn, approver, rid)
+
+    def deactivate_b():
+        with env.db.transaction() as conn:
+            return rollout.deactivate(conn, approver, rid)
+
+    a, b = race(monkeypatch, rollout, "_current_or_404", resume_a, deactivate_b)
+    assert not isinstance(a, Exception), a  # serialized: the resume completes first, cleanly (was IntegrityError)
+    assert a.state == "active" and b.state == "deactivated"
+    with env.db.transaction() as conn:
+        states = [r[0] for r in conn.execute("SELECT state FROM rule_activations WHERE rule_id = ?", (rid,))]
+    assert states == ["deactivated"]

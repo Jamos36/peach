@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     login_lockout_max_seconds: PositiveFloat = 900.0
     # Concurrent password verifications (scrypt, about 16 MiB each). Bounds memory and CPU under a login flood.
     login_hash_concurrency: PositiveInt = 4
+    # Largest request body accepted, by declared Content-Length and by bytes streamed, checked before parsing or
+    # authentication (413 payload_too_large). Engineering safety value, not site policy: API bodies are small JSON
+    # (report and framework imports name a path in a supply directory). External alerts keep their own 64 KiB cap.
+    max_request_bytes: PositiveInt = 2 * 1024 * 1024
     session_cookie_secure: bool = True
 
     # Optional modules the operator has enabled (JSON list in ARGUS_ENABLED_MODULES). Mandatory modules are

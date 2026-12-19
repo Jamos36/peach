@@ -78,7 +78,7 @@ def _adapter(tmp_path, text, fmt=CSV, mapping=MAPPING, bounds=BOUNDS, name="expo
         source_id="src-1",
         bounds=bounds,
     )
-    return FileExportAdapter(staged, fmt, mapping, bounds)
+    return FileExportAdapter(staged, fmt, mapping, bounds, settings=Settings(state_dir=tmp_path / "state"))
 
 
 def _pages(adapter, req):
@@ -200,7 +200,7 @@ def test_invalid_encoding_is_a_row_rejection(tmp_path):
     staged = stage_file(
         p, settings=Settings(scratch_dir=tmp_path / "s"), run_id="run-1", source_id="src-1", bounds=BOUNDS
     )
-    counts = asyncio.run(FileExportAdapter(staged, JSONL, MAPPING, BOUNDS).account(_req()))
+    counts = asyncio.run(FileExportAdapter(staged, JSONL, MAPPING, BOUNDS, settings=Settings(state_dir=tmp_path / "state")).account(_req()))
     assert counts.rejected_by_reason == {"invalid_encoding": 1} and counts.accepted == 1
 
 
@@ -358,3 +358,142 @@ def test_cancel_stops_streaming_and_cleans_scratch(tmp_path):
 def test_request_for_other_source_is_refused(tmp_path):
     with pytest.raises(ValueError):
         _events(_adapter(tmp_path, GOOD_CSV), _req(source_id="src-2"))
+
+
+# --- signed cursors (security review) ------------------------------------------------------------------------
+
+
+def test_cursor_is_signed_and_scope_bound(tmp_path):
+    from argus.adapters.common import CursorInvalid
+
+    rows = "".join(f"2026-01-01T00:00:0{i}Z,subj-a,res-{i},a\n" for i in range(5))
+    adapter = _adapter(tmp_path, "ts,subj,res,act\n" + rows)
+    cursor = _pages(adapter, _req())[0].next_cursor
+    payload, _, mac = cursor.partition(".")
+    assert mac and "row" not in cursor
+    flipped = payload[:-1] + ("A" if payload[-1] != "A" else "B")
+    for bad in (f"{flipped}.{mac}", f"{payload}.{mac[:-1]}x", payload, "", "abc.def.1.2"):
+        with pytest.raises(CursorInvalid):
+            _events(adapter, _req(cursor=bad))
+    with pytest.raises(CursorInvalid):  # same file, another scope
+        _events(adapter, _req(cursor=cursor, subject_refs=("subj-b",)))
+    other_key = FileExportAdapter(adapter.staged, CSV, MAPPING, BOUNDS, settings=Settings(state_dir=tmp_path / "o"))
+    with pytest.raises(CursorInvalid):  # another deployment's key
+        _events(other_key, _req(cursor=cursor))
+
+
+# --- permission denied -> unauthorized, never zero (04D) ------------------------------------------------------
+
+
+def _unreadable(tmp_path):
+    import os
+
+    d = tmp_path / "orig"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "export.csv"
+    p.write_text(GOOD_CSV, encoding="utf-8")
+    p.chmod(0)
+    if os.access(p, os.R_OK):
+        pytest.skip("running with privileges that bypass file permissions")
+    return p
+
+
+def test_unreadable_export_is_unauthorized_never_zero(tmp_path):
+    from argus.adapters.file_export import UnreadableFile
+
+    p = _unreadable(tmp_path)
+    staged = stage_file(p, settings=Settings(scratch_dir=tmp_path / "scratch"), run_id="run-1", source_id="src-1",
+                        bounds=BOUNDS)
+    assert isinstance(staged, UnreadableFile) and not (tmp_path / "scratch").exists()
+    adapter = FileExportAdapter(staged, CSV, MAPPING, BOUNDS, settings=Settings(state_dir=tmp_path / "state"))
+    [page] = _pages(adapter, _req())
+    assert {c.state for c in page.coverage} == {CoverageState.unauthorized} and not page.events
+    assert all(c.processed_records is None for c in page.coverage) and page.warnings[0].code == "unauthorized"
+    agg = asyncio.run(adapter.aggregate(AggregateRequest(**_req().model_dump())))
+    assert {c.state for c in agg.coverage} == {CoverageState.unauthorized} and agg.buckets == ()
+    assert asyncio.run(adapter.health()).status is HealthStatus.unauthorized
+    ev = asyncio.run(adapter.evidence_lookup(EventRef(source_id="src-1", raw_locator="row:1"), _req()))
+    assert ev.status is EvidenceStatus.unauthorized
+    assert asyncio.run(adapter.account(_req())).failure == "unauthorized"
+    p.chmod(0o600)
+
+
+def test_staged_copy_unreadable_mid_run_is_unauthorized(tmp_path):
+    import os
+
+    adapter = _adapter(tmp_path, GOOD_CSV)
+    adapter.staged.path.chmod(0)
+    if os.access(adapter.staged.path, os.R_OK):
+        pytest.skip("running with privileges that bypass file permissions")
+    [page] = _pages(adapter, _req())
+    assert {c.state for c in page.coverage} == {CoverageState.unauthorized}
+
+
+# --- declared covered period (04D) -----------------------------------------------------------------------------
+
+
+def _covered(tmp_path, text=GOOD_CSV, **period):
+    a = _adapter(tmp_path, text)
+    return FileExportAdapter(a.staged, CSV, MAPPING, BOUNDS, settings=a.settings, **period)
+
+
+def test_days_outside_declared_period_are_absent_never_zero(tmp_path):
+    adapter = _covered(tmp_path, covered_from=T0 + timedelta(days=1), covered_to=T0 + timedelta(days=2))
+    day = timedelta(days=1)
+    before = _pages(adapter, _req(interval=Interval(start=T0, end=T0 + day)))
+    assert len(before) == 1 and not before[0].events
+    assert {(c.state, c.reason, c.processed_records) for c in before[0].coverage} == {
+        (CoverageState.absent, "outside_export_period", None)}
+    after = _pages(adapter, _req(interval=Interval(start=T0 + 2 * day, end=T0 + 3 * day)))
+    assert {c.state for c in after[0].coverage} == {CoverageState.absent}
+    inside = _pages(adapter, _req(interval=Interval(start=T0 + day, end=T0 + 2 * day), subject_refs=("subj-b",)))
+    assert {c.state for c in inside[-1].coverage} == {CoverageState.examined}
+    assert sum(len(p.events) for p in inside) == 1
+    # a request straddling the boundary keeps its rows as observed but is not a complete count
+    straddle = _pages(adapter, _req(subject_refs=("subj-b",)))
+    assert sum(len(p.events) for p in straddle) == 1
+    assert {(c.state, c.reason) for c in straddle[-1].coverage} == {(CoverageState.absent, "outside_export_period")}
+    agg = asyncio.run(adapter.aggregate(AggregateRequest(**_req(subject_refs=("subj-a", "subj-b")).model_dump())))
+    got = {(dict(b.key)["subject_ref"], b.interval.start.day): b.count for b in agg.buckets}
+    assert got == {("subj-a", 1): None, ("subj-b", 1): None, ("subj-a", 2): 0, ("subj-b", 2): 1}
+    assert {c.state for c in agg.coverage} == {CoverageState.absent}
+
+
+def test_covered_period_must_be_ordered_and_utc(tmp_path):
+    with pytest.raises(ValueError):
+        _covered(tmp_path, covered_from=T0 + timedelta(days=1), covered_to=T0)
+    with pytest.raises(ValueError):
+        _covered(tmp_path / "b", covered_from=datetime(2026, 1, 1))
+
+
+# --- per-day rejection accounting (09C) -----------------------------------------------------------------------
+
+
+def test_rejections_are_attributed_to_their_day(tmp_path):
+    text = ("ts,subj,res,act\n"
+            "2026-01-01T10:00:00Z,subj-a,res-1,act-1\n"
+            "2026-01-02T10:00:00Z,subj-a,,act-1\n"  # dated: missing_required on day 2 only
+            "2026-01-02T11:00:00Z,subj-a,res-2,act-1\n")
+    adapter = _adapter(tmp_path, text)
+    day = timedelta(days=1)
+    d1 = _pages(adapter, _req(interval=Interval(start=T0, end=T0 + day)))
+    d2 = _pages(adapter, _req(interval=Interval(start=T0 + day, end=T0 + 2 * day)))
+    assert d1[0].counts.rejected == 0 and d2[0].counts.rejected == 1
+    assert asyncio.run(adapter.account(_req())).rejected_by_reason == {"missing_required": 1}
+    undated = _adapter(tmp_path / "u", text + "not-a-time,subj-a,res-3,act-1\n")
+    u1 = _pages(undated, _req(interval=Interval(start=T0, end=T0 + day)))
+    u2 = _pages(undated, _req(interval=Interval(start=T0 + day, end=T0 + 2 * day)))
+    assert (u1[0].counts.rejected, u2[0].counts.rejected) == (1, 2)  # unknown day: reported to every request
+    m1 = asyncio.run(adapter.snapshot(_req(interval=Interval(start=T0, end=T0 + day))))
+    assert ":rejected:0:" in m1
+
+
+def test_indexed_aggregate_attributes_rejections_like_a_scan(tmp_path):
+    text = ("ts,subj,res,act\n2026-01-01T10:00:00Z,subj-a,res-1,act-1\n2026-01-02T10:00:00Z,subj-a,,act-1\n"
+            "bad,subj-a,res-3,act-1\n")
+    a = _adapter(tmp_path, text)
+    day = timedelta(days=1)
+    for index_rows in (None, 100):
+        ad = FileExportAdapter(a.staged, CSV, MAPPING, BOUNDS, settings=a.settings, aggregate_index_rows=index_rows)
+        res = asyncio.run(ad.aggregate(AggregateRequest(**_req(interval=Interval(start=T0, end=T0 + day)).model_dump())))
+        assert res.warnings[0].message.startswith("1 malformed rows rejected")

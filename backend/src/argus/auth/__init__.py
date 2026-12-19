@@ -70,11 +70,14 @@ _DUMMY_HASH = hash_password(secrets.token_hex(8))  # equalizes timing for unknow
 # Users and sessions ----------------------------------------------------------------------------------------
 
 def create_user(conn: sqlite3.Connection, username: str, password: str, roles: set[str] | frozenset[str],
-                now: datetime | None = None) -> str:
+                now: datetime | None = None, must_change_password: bool = False) -> str:
+    """must_change_password: the password was chosen by someone else (an admin creating the account) and is
+    one-time; the account can only change it until it does (D-021)."""
     check_roles(roles)
     user_id = f"user-{uuid.uuid4().hex}"
-    conn.execute("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)",
-                 (user_id, username, hash_password(password), ts(now or now_utc())))
+    conn.execute("INSERT INTO users (id, username, password_hash, created_at, must_change_password) "
+                 "VALUES (?, ?, ?, ?, ?)",
+                 (user_id, username, hash_password(password), ts(now or now_utc()), int(must_change_password)))
     conn.executemany("INSERT INTO user_roles (user_id, role) VALUES (?, ?)", [(user_id, r) for r in sorted(roles)])
     return user_id
 
@@ -214,8 +217,9 @@ def principal_for_token(conn: sqlite3.Connection, token: str, now: datetime | No
 
 def principal_for_user(conn: sqlite3.Connection, user_id: str) -> Principal | None:
     """The account's current grants, for acting under another user's authority (a preservation request is read
-    under its requester's case access). Never a substitute for request authentication."""
-    row = conn.execute("SELECT id, username FROM users WHERE id = ?", (user_id,)).fetchone()
+    under its requester's case access). Never a substitute for request authentication. None for an unknown or
+    disabled account: a disabled account holds no authority (D-021)."""
+    row = conn.execute("SELECT id, username FROM users WHERE id = ? AND disabled_at IS NULL", (user_id,)).fetchone()
     return _principal(conn, row["id"], row["username"]) if row else None
 
 

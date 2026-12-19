@@ -8,7 +8,15 @@ from .adapter import ADAPTER, FileExportAdapter, ImportCounts
 from .config import TARGETS, FieldMapping, FileFormat, ImportBounds, MappingNotApproved
 from .factory import FileExportDefinition, from_source_config
 from .reader import FieldPreview, FieldSummary, RowReader, preview_fields
-from .staging import FileRejected, InPlaceFile, StagedFile, open_in_place, stage_file
+from .staging import (
+    FileRejected,
+    InPlaceFile,
+    StagedFile,
+    UnreadableFile,
+    open_in_place,
+    open_regular,
+    stage_file,
+)
 
 __all__ = [
     "ADAPTER",
@@ -26,8 +34,10 @@ __all__ = [
     "MappingNotApproved",
     "RowReader",
     "StagedFile",
+    "UnreadableFile",
     "from_source_config",
     "open_in_place",
+    "open_regular",
     "preview_fields",
     "stage_file",
 ]

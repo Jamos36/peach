@@ -2,6 +2,13 @@
 
 Every row read is exactly one of: accepted (mapped and inside the request scope), excluded (valid but outside
 the requested subjects or interval; filtered here, never returned) or rejected (malformed, counted by reason).
+
+Coverage (04D, 09C): an export the service account may not read (`UnreadableFile`, or a permission error while
+reading) is `unauthorized`, never zero. A request reaching outside the approved definition's declared covered
+period (`covered_from`, `covered_to`) is `absent` with reason `outside_export_period` (counts unknown, never
+zero). Rejected rows are attributed to the request when their timestamp parsed inside its interval, or when no
+timestamp could be read (unknown day: reported to every request); rejections dated elsewhere are left to the
+requests covering their day. Resume cursors are signed with the deployment key and bound to the request scope.
 """
 
 import asyncio
@@ -39,27 +46,32 @@ from argus.contracts import (
     SourceHealth,
     SourceRequest,
 )
+from argus.settings import Settings
 
 from ..common import (
     EPOCH,
     STAGE,
+    CursorInvalid,
     FieldMapping,
     RecordMapper,
     Values,
     bucket_step,
+    decode_cursor,
+    encode_cursor,
     explicit_buckets,
     floor_time,
     require_approved,
 )
 from .config import FileFormat, ImportBounds
 from .reader import RowReader
-from .staging import FileRejected, StagedFile
+from .staging import UNAUTHORIZED, FileRejected, StagedFile, UnreadableFile
 
 ADAPTER = "file_export"
 ADAPTER_VERSION = "0.1.0"
 _EPOCH = EPOCH
 _US = timedelta(microseconds=1)
 _LOCATOR = re.compile(r"row:([1-9][0-9]*)")
+OUTSIDE_EXPORT_PERIOD = "outside_export_period"
 
 
 class ImportCounts(Contract):
@@ -95,6 +107,8 @@ class _Tally:
     rejected: Counter[str] = field(default_factory=Counter)
     per_subject: Counter[str] = field(default_factory=Counter)  # accepted rows
     truncated: bool = False
+    # rejected rows attributed to this request: timestamp inside its interval, or no readable timestamp
+    rejected_here: int = 0
 
 
 class _Index:
@@ -103,8 +117,15 @@ class _Index:
     counts and read-bound truncation. Rows are mapped exactly as a scan maps them and the interval is applied
     at query time, so any aggregate request for the same subjects and fields is answered exactly from it."""
 
-    def __init__(self, times: dict[str, array], rejected: Counter[str], rows_read: int, truncated: bool):
+    def __init__(self, times: dict[str, array], rejected: Counter[str], rows_read: int, truncated: bool,
+                 rejected_times: array | None = None, rejected_undated: int = 0):
         self.times, self.rejected, self.rows_read, self.truncated = times, rejected, rows_read, truncated
+        # rejected rows: sorted times of those whose timestamp parsed, and the count of those without one
+        self.rejected_times, self.rejected_undated = rejected_times or array("q"), rejected_undated
+
+    def rejected_in(self, lo: datetime, hi: datetime) -> int:
+        t = self.rejected_times
+        return self.rejected_undated + bisect_left(t, (hi - _EPOCH) // _US) - bisect_left(t, (lo - _EPOCH) // _US)
 
     def count(self, subject: str, lo: datetime, hi: datetime) -> int:
         t = self.times.get(subject)
@@ -118,14 +139,23 @@ _TOO_LARGE = object()  # the subject set has more indexed rows than allowed: agg
 
 class FileExportAdapter:
     def __init__(self, staged: StagedFile, fmt: FileFormat, mapping: FieldMapping, bounds: ImportBounds, *,
-                 read_ahead_pages: int = 1, aggregate_index_rows: int | None = None):
-        """Performance tunables (19B, docs/perf/tuning.md; results are identical whatever their values):
+                 settings: Settings, read_ahead_pages: int = 1, aggregate_index_rows: int | None = None,
+                 covered_from: datetime | None = None, covered_to: datetime | None = None):
+        """`settings`: deployment settings (cursor signing key under state_dir). `covered_from` / `covered_to`:
+        the export's declared covered period from the approved definition (aware UTC; either may be open).
+        Performance tunables (19B, docs/perf/tuning.md; results are identical whatever their values):
         `read_ahead_pages`: pages served from one scan of the staged copy (memory: that many pages of events);
         1 rescans the copy for every page. `aggregate_index_rows`: most mapped in-scope rows held in the
         aggregate index (8 bytes each), None: no index, every aggregate call scans the copy."""
         require_approved(mapping)
         if read_ahead_pages < 1 or (aggregate_index_rows is not None and aggregate_index_rows < 1):
             raise ValueError("read_ahead_pages and aggregate_index_rows must be positive")
+        for t in (covered_from, covered_to):
+            if t is not None and t.utcoffset() != timedelta(0):
+                raise ValueError("covered period bounds must be aware UTC datetimes")
+        if covered_from is not None and covered_to is not None and covered_from >= covered_to:
+            raise ValueError("covered_from must be before covered_to")
+        self.settings, self.covered_from, self.covered_to = settings, covered_from, covered_to
         self.staged, self.fmt, self.mapping, self.bounds = staged, fmt, mapping, bounds
         self.read_ahead_pages, self.aggregate_index_rows = read_ahead_pages, aggregate_index_rows
         self._indexes: dict[tuple[frozenset[str], frozenset[str]], _Index | object] = {}
@@ -157,6 +187,13 @@ class FileExportAdapter:
     async def health(self) -> SourceHealth:
         now = datetime.now(UTC)
         original = self.staged.original
+        if original.is_file() and (isinstance(self.staged, UnreadableFile) or not os.access(original, os.R_OK)):
+            return SourceHealth(
+                source_id=self.staged.source_id,
+                status=HealthStatus.unauthorized,
+                checked_at=now,
+                reason="designated file not readable by the service account",
+            )
         if not (original.is_file() and os.access(original, os.R_OK)):
             return SourceHealth(
                 source_id=self.staged.source_id,
@@ -229,9 +266,13 @@ class FileExportAdapter:
     def _aggregate_result(
         self, request: AggregateRequest, tally: _Tally, counts: Counter[tuple[str, datetime]]
     ) -> AggregateResult:
+        buckets = explicit_buckets(request, counts, complete=not tally.truncated)
+        if self._outside(request.interval):  # buckets reaching outside the export's covered period: unknown
+            buckets = tuple(b.model_copy(update={"count": None}) if self._outside(b.interval) else b
+                            for b in buckets)
         return AggregateResult(
             # a truncated scan leaves every bucket's true count unknown
-            buckets=explicit_buckets(request, counts, complete=not tally.truncated),
+            buckets=buckets,
             coverage=self._coverage(request, tally),
             truncated=tally.truncated,
             warnings=self._notices(tally),
@@ -253,6 +294,7 @@ class FileExportAdapter:
             return None
         iv, tally, counts = request.interval, _Tally(), Counter()
         tally.rows_read, tally.rejected, tally.truncated = index.rows_read, Counter(index.rejected), index.truncated
+        tally.rejected_here = index.rejected_in(iv.start, iv.end)
         t = floor_time(iv.start, step)
         while t < iv.end:
             lo, hi = max(t, iv.start), min(t + step, iv.end)
@@ -268,6 +310,7 @@ class FileExportAdapter:
         subjects, keep = key
         times: dict[str, list[int]] = {}
         rejected: Counter[str] = Counter()
+        rejected_times: list[int] = []
         rows, held = 0, 0
         reader = self._rows()
         for n, values, reason in reader:
@@ -280,15 +323,18 @@ class FileExportAdapter:
             event = self._mapper.map(values, set(keep), f"row:{n}")  # exactly as _classify maps it
             if isinstance(event, str):
                 rejected[event] += 1
+                if (at := self._reject_time(values)) is not None:
+                    rejected_times.append((at - _EPOCH) // _US)
             elif event.subject_ref in subjects:
                 held += 1
                 if held > self.aggregate_index_rows:
                     return _TOO_LARGE
                 times.setdefault(event.subject_ref, []).append((event.timestamp - _EPOCH) // _US)
-        return _Index({s: array("q", sorted(t)) for s, t in times.items()}, rejected, rows, reader.truncated)
+        return _Index({s: array("q", sorted(t)) for s, t in times.items()}, rejected, rows, reader.truncated,
+                      array("q", sorted(rejected_times)), rejected.total() - len(rejected_times))
 
     async def snapshot(self, request: SourceRequest) -> str | None:
-        """Snapshot marker of this scope (04B): accepted and file-wide rejected row counts plus a SHA-256 over
+        """Snapshot marker of this scope (04B): accepted and attributed rejected row counts plus a SHA-256 over
         the accepted events in file order (row locators included, provenance excluded). Payload-free; equal
         markers mean the scope's rows are unchanged. None when the read bound truncates the scan (unseen rows).
         Raises FileRejected when the staged copy cannot be read."""
@@ -304,14 +350,21 @@ class FileExportAdapter:
         tally, sha = await asyncio.to_thread(digest)
         if tally.truncated:
             return None
-        return f"rows:{tally.per_subject.total()}:rejected:{tally.rejected.total()}:sha256:{sha[:32]}"
+        return f"rows:{tally.per_subject.total()}:rejected:{tally.rejected_here}:sha256:{sha[:32]}"
 
     async def stream_pages(self, request: SourceRequest) -> AsyncIterator[Page]:
         """Pages ordered by (UTC timestamp, row number). Each scan of the staged copy keeps only the next
-        read_ahead_pages pages in memory. File-wide rejected counts are reported on the first page of a
-        fresh stream."""
+        read_ahead_pages pages in memory. Rejected rows attributed to the request (see module doc) are reported
+        on the first page of a fresh stream. A request entirely outside the declared covered period is answered
+        without reading: one empty page, coverage `absent` (outside_export_period)."""
         self._check(request)
-        after, emitted = self._decode_cursor(request.cursor)
+        after, emitted = self._decode_cursor(request)
+        if self._entirely_outside(request.interval):
+            yield Page(events=(), counts=PageCounts(returned=0), coverage=self._coverage(request, _Tally()),
+                       truncated=False, resumable=True,
+                       warnings=(Notice(code=OUTSIDE_EXPORT_PERIOD,
+                                        message="interval outside the export's declared covered period"),))
+            return
         limit = request.budget.max_rows
         size = min(request.page_size or self.bounds.max_page_size, self.bounds.max_page_size)
         first = request.cursor is None
@@ -350,12 +403,12 @@ class FileExportAdapter:
                     counts=PageCounts(
                         returned=len(rows),
                         matched_total=None if tally.truncated else tally.per_subject.total(),
-                        rejected=tally.rejected.total() if first else 0,
+                        rejected=tally.rejected_here if first else 0,
                     ),
                     coverage=self._coverage(request, tally, budget_hit=budget_hit) if done else (),
                     truncated=tally.truncated or budget_hit,
                     warnings=self._notices(tally) if first else (),
-                    next_cursor=self._encode_cursor(after, emitted) if more else None,
+                    next_cursor=self._encode_cursor(request, after, emitted) if more else None,
                     resumable=True,
                 )
                 first = False
@@ -388,9 +441,30 @@ class FileExportAdapter:
             raise ValueError("request is for another source or run")
 
     def _rows(self) -> RowReader:
+        if isinstance(self.staged, UnreadableFile):
+            raise FileRejected(UNAUTHORIZED)
         if not self.staged.path.is_file():
             raise FileRejected("staged_copy_unavailable")
-        return RowReader(self.staged.path, self.fmt, self.bounds, self.mapping.columns)
+        return RowReader(self.staged.path, self.fmt, self.bounds, self.mapping.columns, root=self.staged.root)
+
+    def _outside(self, iv) -> bool:
+        """Some of `iv` lies outside the declared covered period."""
+        return (self.covered_from is not None and iv.start < self.covered_from) or (
+            self.covered_to is not None and iv.end > self.covered_to)
+
+    def _entirely_outside(self, iv) -> bool:
+        return (self.covered_from is not None and iv.end <= self.covered_from) or (
+            self.covered_to is not None and iv.start >= self.covered_to)
+
+    def _reject_time(self, values: Values | None) -> datetime | None:
+        """UTC time of a rejected row when its timestamp field still parses under the mapping, else None."""
+        if values is None:
+            return None
+        v = values.get(self.mapping.timestamp_field)
+        if v is None or v == "":
+            return None
+        parsed = self._mapper.timestamp(v)
+        return None if isinstance(parsed, str) else parsed[0]
 
     def _scan(self, request: SourceRequest, tally: _Tally) -> Iterator[tuple[int, NormalizedEvent]]:
         reader = self._rows()
@@ -401,6 +475,9 @@ class FileExportAdapter:
             outcome, result = self._classify(n, values, reason, request)
             if outcome == "rejected":
                 tally.rejected[result] += 1
+                at = self._reject_time(values)
+                if at is None or request.interval.contains(at):
+                    tally.rejected_here += 1
             elif outcome == "excluded":
                 tally.excluded[result] += 1
             else:
@@ -435,7 +512,8 @@ class FileExportAdapter:
                         ref=ref, status=EvidenceStatus.not_found, reason=f"row rejected: {result}"
                     )
         except FileRejected as e:
-            return EvidenceResult(ref=ref, status=EvidenceStatus.unavailable, reason=e.reason)
+            status = EvidenceStatus.unauthorized if e.reason == UNAUTHORIZED else EvidenceStatus.unavailable
+            return EvidenceResult(ref=ref, status=status, reason=e.reason)
         return EvidenceResult(
             ref=ref, status=EvidenceStatus.not_found, reason="row not within the read bound"
         )
@@ -457,12 +535,16 @@ class FileExportAdapter:
     def _coverage(
         self, request: SourceRequest, tally: _Tally, *, failure: str | None = None, budget_hit: bool = False
     ) -> tuple[CoverageRecord, ...]:
+        outside = self._outside(request.interval)
         if failure:
-            state, reason = CoverageState.failed, failure
+            state = CoverageState.unauthorized if failure == UNAUTHORIZED else CoverageState.failed
+            reason = failure
         elif tally.truncated:
             state, reason = CoverageState.truncated, "max_rows bound reached before end of file"
         elif budget_hit:
             state, reason = CoverageState.truncated, "request budget max_rows reached"
+        elif outside:
+            state, reason = CoverageState.absent, OUTSIDE_EXPORT_PERIOD
         else:
             state, reason = CoverageState.examined, None
         return tuple(
@@ -474,37 +556,51 @@ class FileExportAdapter:
                 state=state,
                 reason=reason,
                 # per-subject returned rows are not tracked across a budget cut: unknown
-                processed_records=None if failure or budget_hit else tally.per_subject[s],
+                processed_records=None if failure or budget_hit or outside else tally.per_subject[s],
             )
             for s in request.subject_refs
         )
 
     @staticmethod
     def _failure_notice(reason: str) -> Notice:
+        if reason == UNAUTHORIZED:
+            return Notice(code=reason, message="file not readable by the service account")
         return Notice(code=reason, message="file could not be imported")
 
     @staticmethod
     def _notices(tally: _Tally) -> tuple[Notice, ...]:
         notices = []
         if total := tally.rejected.total():
-            notices.append(Notice(code="rows_rejected", message=f"{total} malformed rows rejected"))
+            notices.append(Notice(code="rows_rejected", message=f"{tally.rejected_here} malformed rows rejected in "
+                                  f"this interval or without a readable timestamp ({total} in the file)"))
         if tally.truncated:
             notices.append(Notice(code="max_rows", message="max_rows bound reached; remaining rows not read"))
         return tuple(notices)
 
-    def _encode_cursor(self, after: tuple[datetime, int] | None, emitted: int) -> str:
-        key = "" if after is None else f"{(after[0] - _EPOCH) // _US}.{after[1]}"
-        return f"{self.staged.sha256[:16]}.{emitted}.{key}"
+    def _encode_cursor(self, request: SourceRequest, after: tuple[datetime, int] | None, emitted: int) -> str:
+        """Signed with the deployment key, bound to the request scope and the staged copy's hash."""
+        state: dict = {"f": self.staged.sha256[:16], "n": emitted}
+        if after is not None:
+            state |= {"t": (after[0] - _EPOCH) // _US, "r": after[1]}
+        return encode_cursor(self.settings, request, state)
 
-    def _decode_cursor(self, cursor: str | None) -> tuple[tuple[datetime, int] | None, int]:
-        if cursor is None:
+    def _decode_cursor(self, request: SourceRequest) -> tuple[tuple[datetime, int] | None, int]:
+        """(after, emitted) of a cursor issued for this scope and staged copy; CursorInvalid otherwise."""
+        if request.cursor is None:
             return None, 0
-        parts = cursor.split(".")
+        st = decode_cursor(self.settings, request, request.cursor)
+
+        def count(v: object) -> bool:
+            return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+        if st.get("f") != self.staged.sha256[:16] or not count(st.get("n")):
+            raise CursorInvalid
+        if "t" not in st and "r" not in st:
+            return None, st["n"]
+        t, r = st.get("t"), st.get("r")
+        if not (isinstance(t, int) and not isinstance(t, bool)) or not count(r):
+            raise CursorInvalid
         try:
-            if parts[0] != self.staged.sha256[:16] or len(parts) not in (3, 4):
-                raise ValueError
-            emitted = int(parts[1])
-            after = None if len(parts) == 3 else (_EPOCH + int(parts[2]) * _US, int(parts[3]))
-        except (ValueError, IndexError) as e:
-            raise ValueError("cursor does not belong to this staged file") from e
-        return after, emitted
+            return (_EPOCH + t * _US, r), st["n"]
+        except OverflowError:
+            raise CursorInvalid from None

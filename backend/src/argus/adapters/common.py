@@ -12,7 +12,7 @@ import os
 import re
 import secrets
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -322,8 +322,11 @@ def _b64(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
+CURSOR_DOMAIN = b"argus.cursor.v1\0"  # domain separation: the deployment key also signs nothing else this way
+
+
 def _mac(settings: Settings, payload: str) -> str:
-    return _b64(hmac.new(cursor_key(settings), payload.encode(), hashlib.sha256).digest())
+    return _b64(hmac.new(cursor_key(settings), CURSOR_DOMAIN + payload.encode(), hashlib.sha256).digest())
 
 
 def encode_cursor(settings: Settings, request: SourceRequest, state: dict) -> str:
@@ -344,6 +347,24 @@ def decode_cursor(settings: Settings, request: SourceRequest, cursor: str) -> di
     except (ValueError, KeyError, TypeError):
         raise CursorInvalid from None
     return state
+
+
+# --- declared retention ----------------------------------------------------------------------------
+
+
+Now = Callable[[], datetime]
+
+
+def declared_retention_start(retention_days: int | None, now: Now) -> datetime | None:
+    """Retention floor from a retention period declared in the approved definition (04D): `now - retention_days`,
+    exact. Records younger than the declared period are retained by policy; older days may be partly or wholly
+    expired and are reported `absent` (`before_retention`), never zero. None when nothing is declared (unknown:
+    nothing is marked absent)."""
+    return None if retention_days is None else now().astimezone(UTC) - timedelta(days=retention_days)
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
 
 
 # --- HTTP ------------------------------------------------------------------------------------------

@@ -347,6 +347,21 @@ def records(conn: sqlite3.Connection, fid: str) -> list[ChallengeRecord]:
         "SELECT record_json FROM finding_challenges WHERE finding_id = ? ORDER BY seq", (fid,))]
 
 
+def deepen_used(conn: sqlite3.Connection, fid: str) -> int:
+    row = conn.execute("SELECT used FROM finding_deepen_slots WHERE finding_id = ?", (fid,)).fetchone()
+    return row[0] if row else 0
+
+
+def reserve_deepen(conn: sqlite3.Connection, fid: str, limit: int) -> bool:
+    """Take one deeper-context slot of the finding in a single conditional increment; False when none remain. The
+    caller commits before the model call so concurrent requests see the slot taken. A taken slot is spent whatever
+    the call's outcome."""
+    if limit <= 0:
+        return False
+    return conn.execute("INSERT INTO finding_deepen_slots (finding_id, used) VALUES (?, 1) ON CONFLICT (finding_id) "
+                        "DO UPDATE SET used = used + 1 WHERE used < ?", (fid, limit)).rowcount == 1
+
+
 def count(conn: sqlite3.Connection, fid: str, kind: str) -> int:
     return conn.execute("SELECT count(*) FROM finding_challenges WHERE finding_id = ? AND kind = ?",
                         (fid, kind)).fetchone()[0]

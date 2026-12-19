@@ -148,3 +148,20 @@ def test_admin_reads_source_status_without_case_data(w):
     assert (s["id"], s["investigations"]) == ("src-1", [])
     assert w.c.get(f"{API}/sources/status", headers=w.h["a"]).status_code == 200
     assert w.c.get(f"{API}/sources/status", headers=w.h["approver"]).status_code == 403
+
+
+def test_user_names_lookup_is_names_only_for_roles_that_show_authors(w):
+    """Browser e2e finding: rule revisions, approvals and pending scopes showed raw user ids. The lookup returns
+    usernames only, for the ids asked, to roles whose pages show authors or requesters."""
+    ids = [w.ids["a"], w.ids["approver"], "user-unknown"]
+    for who in ("a", "approver", "admin"):
+        r = w.c.get(f"{API}/users/names", params={"id": ids}, headers=w.h[who])
+        assert r.status_code == 200, (who, r.json())
+        assert r.json() == {"names": {w.ids["a"]: "user-a", w.ids["approver"]: "user-c"}}
+    with w.app.state.db.transaction() as conn:
+        rid = create_user(conn, "rev-1", PW, {"alert_reviewer"})
+        hr = {"Authorization": f"Bearer {create_session(conn, rid, timedelta(hours=1))}"}
+    r = w.c.get(f"{API}/users/names", params={"id": ids}, headers=hr)
+    assert (r.status_code, r.json()["code"]) == (403, "forbidden")
+    too_many = w.c.get(f"{API}/users/names", params={"id": [f"user-{i}" for i in range(101)]}, headers=w.h["a"])
+    assert too_many.status_code == 422

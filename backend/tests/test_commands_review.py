@@ -52,6 +52,19 @@ def test_shape_never_contains_token_values():
     assert "h-1" not in s and "p-1" not in s and PW not in s and B64 not in s
 
 
+def test_shape_strips_values_attached_to_short_options():
+    """M6: `-pVALUE` / `-uVALUE` style attached values never reach the shape (it is sent to models)."""
+    secret, user = "Hun" + "ter2pw", "ro" + "ot"
+    assert shape(parse(f"7z a -p{secret} out.7z")) == "7z <arg> -p <value> <arg>"
+    assert shape(parse(f"mysql -u{user} -p{PW} db-1")) == "mysql -u <value> -p <value> <arg>"
+    assert shape(parse("tool --opt=val-1 -x")) == "tool --opt <value> -x"
+    for s in (shape(parse(f"7z a -p{secret} out.7z")), shape(parse(f"mysql -u{user} db-1"))):
+        assert secret not in s and "root" not in s and "[redacted" not in s
+    # PowerShell parameters are names, never attached values; opaque names fold into a placeholder.
+    assert shape(parse("powershell -NoProfile -File f.ps1")) == "powershell -noprofile -file <value>"
+    assert shape(parse(f"powershell -X{PW}")) == "powershell <option>"
+
+
 # Frequency -------------------------------------------------------------------------------------------------
 
 def tally(rows, complete=True, reason=None) -> Tally:

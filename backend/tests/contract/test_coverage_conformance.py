@@ -98,6 +98,11 @@ class Handle:
     def add(self, rec: Rec) -> None:
         raise NotImplementedError
 
+    def declare_retention(self, floor: datetime) -> None:
+        """Make the source's history start at `floor` as this connector learns it: queried (sql, elastic: nothing
+        to do, the records start there) or declared in the approved definition (splunk, rest: retention days;
+        file export: the covered period)."""
+
 
 # Elasticsearch / OpenSearch ---------------------------------------------------------------------------------
 
@@ -135,6 +140,7 @@ class ElasticHandle(Handle):
             self.add(r)
         src = SourceConfig(id=SRC, kind="elastic", name="es-1", read_only=True, secret_ref="es-key",
                            options=es_t.OPTS)
+        self.fake.mappings = {"uam-1": {"ts", "subj_v2" if filter_drift else "subj", "res", "act", "uid"}}
         self.adapter = ElasticAdapter(src, self.MAPPING, es_t._settings(tmp_path), transport=self.fake.transport())
 
     def add(self, rec: Rec) -> None:
@@ -161,7 +167,11 @@ class ConfSplunk(sp_t.FakeSplunk):
             return httpx.Response(401, json={"messages": [{"type": "WARN", "text": "not authenticated"}]})
         sid = request.url.path.removeprefix(sp_t.JOBS + "/").split("/")[0]
         if sid in self.jobs:
-            self.rows = self._answer(self.jobs[sid]["form"])
+            form = self.jobs[sid]["form"]
+            if "argus_total" in form["search"]:  # the adapter's mapping validation job
+                self.jobs[sid]["rows"] = sp_t.field_check(self.source_rows, form)
+            else:
+                self.rows = self._answer(form)
         return super().handle(request)
 
     def _answer(self, form: dict) -> list[dict]:
@@ -187,10 +197,15 @@ class SplunkHandle(Handle):
         self.fake = ConfSplunk([], self)
         for r in recs:
             self.add(r)
-        src = SourceConfig(id=SRC, kind="splunk", name="sp-1", read_only=True, secret_ref="sp-token",
-                           options=sp_t.OPTS)
-        self.adapter = SplunkAdapter(src, self.MAPPING, sp_t.TEMPLATE, sp_t._settings(tmp_path),
+        self.src, self.settings = SourceConfig(id=SRC, kind="splunk", name="sp-1", read_only=True,
+                                               secret_ref="sp-token", options=sp_t.OPTS), sp_t._settings(tmp_path)
+        self.adapter = SplunkAdapter(self.src, self.MAPPING, sp_t.TEMPLATE, self.settings,
                                      transport=self.fake.transport())
+
+    def declare_retention(self, floor: datetime) -> None:
+        self.adapter = SplunkAdapter(self.src, self.MAPPING, sp_t.TEMPLATE, self.settings,
+                                     transport=self.fake.transport(), retention_days=30,
+                                     now=lambda: floor + timedelta(days=30))
 
     def add(self, rec: Rec) -> None:
         ts, subj, res = rec
@@ -220,8 +235,14 @@ class RestHandle(Handle):
         async def no_sleep(_):
             return None
 
-        self.adapter = RestAdapter(rest_t.SRC, rest_t._connector(mapping=self.MAPPING), rest_t._settings(tmp_path),
+        self.settings, self.no_sleep = rest_t._settings(tmp_path), no_sleep
+        self.adapter = RestAdapter(rest_t.SRC, rest_t._connector(mapping=self.MAPPING), self.settings,
                                    transport=httpx.MockTransport(self.serve), sleep=no_sleep)
+
+    def declare_retention(self, floor: datetime) -> None:
+        self.adapter = RestAdapter(rest_t.SRC, rest_t._connector(mapping=self.MAPPING, retention_days=30),
+                                   self.settings, transport=httpx.MockTransport(self.serve), sleep=self.no_sleep,
+                                   now=lambda: floor + timedelta(days=30))
 
     def add(self, rec: Rec) -> None:
         self.recs.append(rec)
@@ -252,8 +273,8 @@ class RestHandle(Handle):
 
 # SQL view (SQLite stand-in for the DB-API driver) ------------------------------------------------------------
 
-class InsufficientPrivilege(Exception):  # the class name a driver raises for a permission denial
-    pass
+class InsufficientPrivilege(Exception):  # psycopg.errors.InsufficientPrivilege: SQLSTATE 42501
+    sqlstate = "42501"
 
 
 class _DeniedCursor:
@@ -310,6 +331,8 @@ class FileHandle(Handle):
         super().__init__()
         (tmp_path / "orig").mkdir(parents=True, exist_ok=True)
         self.original, self.scratch = tmp_path / "orig" / "export.csv", tmp_path / "scratch"
+        self.state = tmp_path / "state"
+        self.covered: dict[str, datetime] = {}
         self.original.write_text(f"ts,{'subj_v2' if filter_drift else 'subj'},res,act\n", encoding="utf-8")
         for r in recs:
             self.add(r)
@@ -318,7 +341,12 @@ class FileHandle(Handle):
     def _stage(self, settings: Settings, quota=None) -> FileExportAdapter:
         staged = stage_file(self.original, settings=settings, run_id="run-1", source_id=SRC, bounds=BOUNDS,
                             quota_check=quota)
-        return FileExportAdapter(staged, CSV, self.MAPPING, BOUNDS)
+        return FileExportAdapter(staged, CSV, self.MAPPING, BOUNDS, settings=Settings(state_dir=self.state),
+                                 **self.covered)
+
+    def declare_retention(self, floor: datetime) -> None:
+        self.covered = {"covered_from": floor, "covered_to": T0 + timedelta(days=DAYS)}
+        self.adapter = self._stage(Settings(scratch_dir=self.scratch))
 
     def bind(self, ctx=None):
         settings = Settings(scratch_dir=ctx.scratch_dir.parent) if ctx is not None else Settings(
@@ -355,34 +383,17 @@ class Kit:
     xfail: dict[str, str] = field(default_factory=dict)
 
 
-NO_RETENTION_SPLUNK = ("no cheap retention floor: Splunk would need a metadata or tstats search outside the "
-                       "approved search template; days before the index's retention are examined zero")
-NO_RETENTION_REST = ("the REST connector definition has no retention endpoint or declared retention; days "
-                     "before the API's retention are examined zero")
-NO_RETENTION_FILE = ("an export's first row is not a retention boundary (a subject-scoped export starts at the "
-                     "subject's first activity); the covered period must be declared, which ImportBounds lacks")
-NO_UNAUTH_SQL = ("DB-API drivers raise permission denial as a generic driver exception and the adapter keeps the "
-                 "class name only (no SQLSTATE): the window is `failed` (query_failed), never zero")
-NO_UNAUTH_FILE = ("an unreadable export fails staging (PermissionError) or reading (read_failed): the job or window "
-                  "fails, never zero, but no `unauthorized` state is reported")
-FILTER_DRIFT_ES = ("the native query filters on the renamed subject field and matches nothing: examined zero; "
-                   "the adapter has no mapping validator (field caps) to detect it")
-FILTER_DRIFT_SPLUNK = ("the search filters on the renamed subject field and matches nothing: examined zero; the "
-                       "adapter has no mapping validator (fieldsummary) to detect it")
-
 KITS = [
-    Kit("file_export", FileHandle, snapshot=True, retention_floor=False, unauthorized_state=False,
-        filter_drift_detected=True, cursor_resumable_after_outage=False,
-        xfail={"retention": NO_RETENTION_FILE, "unauthorized": NO_UNAUTH_FILE}),
+    Kit("file_export", FileHandle, snapshot=True, retention_floor=False, unauthorized_state=True,
+        filter_drift_detected=True, cursor_resumable_after_outage=False),
     Kit("elastic", ElasticHandle, snapshot=False, retention_floor=True, unauthorized_state=True,
-        filter_drift_detected=False, cursor_resumable_after_outage=True, xfail={"filter_drift": FILTER_DRIFT_ES}),
+        filter_drift_detected=True, cursor_resumable_after_outage=True),
     Kit("splunk", SplunkHandle, snapshot=False, retention_floor=False, unauthorized_state=True,
-        filter_drift_detected=False, cursor_resumable_after_outage=True,
-        xfail={"retention": NO_RETENTION_SPLUNK, "filter_drift": FILTER_DRIFT_SPLUNK}),
-    Kit("sql", SqlHandle, snapshot=True, retention_floor=True, unauthorized_state=False,
-        filter_drift_detected=True, cursor_resumable_after_outage=True, xfail={"unauthorized": NO_UNAUTH_SQL}),
+        filter_drift_detected=True, cursor_resumable_after_outage=True),
+    Kit("sql", SqlHandle, snapshot=True, retention_floor=True, unauthorized_state=True,
+        filter_drift_detected=True, cursor_resumable_after_outage=True),
     Kit("rest", RestHandle, snapshot=False, retention_floor=False, unauthorized_state=True,
-        filter_drift_detected=True, cursor_resumable_after_outage=True, xfail={"retention": NO_RETENTION_REST}),
+        filter_drift_detected=True, cursor_resumable_after_outage=True),
 ]
 
 
@@ -535,12 +546,29 @@ def test_healthy_source_is_examined_with_exact_counts_and_status_connected(tmp_p
 
 @pytest.mark.parametrize("kit", kits("retention"))
 def test_days_before_retention_floor_are_absent_never_zero(tmp_path, kit):
-    """The source holds records from day 2 10:00 only: earlier days are absent (before_retention), not zero."""
+    """The source holds records from day 2 10:00 only: earlier days are absent (before_retention), not zero.
+    sql and elastic query the floor; splunk and rest declare retention days in the approved definition; a file
+    export declares its covered period (reason outside_export_period: the day straddling the start is not a
+    complete count either)."""
     wd = world(tmp_path, kit, [r for r in BASE if r[0] >= at(2)])
+    wd.handle.declare_retention(at(2))
     if kit.retention_floor:
         assert asyncio.run(wd.handle.adapter.retention_floor(_req())) == at(2)
+    elif kit.kind in ("splunk", "rest"):
+        assert wd.handle.adapter.capabilities().retention_start == at(2)
     f = attempt(wd)
     days = subject_days(f)
+    if kit.kind == "file_export":
+        out = ("absent", "outside_export_period", None)
+        assert [(k, d["coverage_state"], d["coverage_reason"], d["events"]) for k, d in days.items()] == [
+            (day(0), *out), (day(1), *out), (day(2), *out), (day(3), "examined", None, 1)]
+        view = coverage_view(wd)
+        assert [(w.state, w.reason, w.events, w.events_observed) for w in view.windows] == [
+            ("incomplete", "outside_export_period", None, 0), ("incomplete", "outside_export_period", None, 0),
+            ("incomplete", "outside_export_period", None, 1), ("examined", None, 1, None)]
+        assert_no_false_zero(f, view)
+        assert job(wd.db, wd.job_id)["state"] == JobState.partial
+        return
     assert [(k, d["coverage_state"], d["coverage_reason"], d["events"]) for k, d in days.items()] == [
         (day(0), "absent", "before_retention", None), (day(1), "absent", "before_retention", None),
         (day(2), "absent", "before_retention", None), (day(2, 10), "examined", None, 1),
@@ -727,11 +755,13 @@ def test_unavailable_module_keeps_source_listed_with_last_success(tmp_path):
 
 
 def test_file_permission_gap_at_staging_is_recorded(tmp_path):
+    """An export the service account cannot read binds (nothing staged) and every window is `unauthorized`."""
     kit = next(k for k in KITS if k.kind == "file_export")
     wd = world(tmp_path, kit)
     wd.handle.deny()
     if os.access(wd.handle.original, os.R_OK):
         pytest.skip("running with privileges that bypass file permissions")
-    attempt(wd)
-    assert job(wd.db, wd.job_id)["state"] == JobState.failed
-    assert status(wd).last_failure_code == "PermissionError"
+    f = attempt(wd)
+    assert {d["coverage_state"] for d in subject_days(f).values()} == {"unauthorized"}
+    assert job(wd.db, wd.job_id)["state"] in (JobState.paused, JobState.failed)
+    assert status(wd).last_failure_code == "unauthorized"

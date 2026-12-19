@@ -35,6 +35,7 @@ from argus.cases.scopes import ScopeDenied
 from argus.contracts import Contract, ErrorEnvelope, Interval, NormalizedEvent, RunPlan
 from argus.correlation import Anchor, Correlation, correlate
 from argus.correlation import summaries as sm
+from argus.correlation.links import run_key
 from argus.correlation.model import SourceRead
 from argus.correlation.narrative import Narrative, narrate
 from argus.correlation.retrieve import resolved_frame, retrieve, subject_map
@@ -331,7 +332,7 @@ def _drill_live(j: _Job, who: Principal, view: DrillView, subject: str, cid: str
     if ccfg is not None:
         anchor = Anchor(kind="change_point", id=cid, subject_id=subject, period=window)
         corr = correlate(resolved_frame(events, j.subjects_by_ref), anchor, window, ccfg, _lineage(j.conn),
-                         salt=j.plan.run_id, sources=reads)
+                         salt=run_key(j.request.app.state.settings, j.plan.run_id), sources=reads)
     return view.model_copy(update={"live": "available", "sessions": tuple(items), "reads": reads,
                                    "correlation": corr}), items
 

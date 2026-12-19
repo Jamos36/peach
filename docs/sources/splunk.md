@@ -58,6 +58,22 @@ Two approved artifacts are also required:
 - **Aggregation.** Same scoped search with `eval argus_bucket=floor(_time/<step>)*<step> | stats count by
   argus_bucket <subject>` (UTC buckets independent of the user's time zone). Truncation rules apply; counts
   are unknown when truncated.
+- **Mapping validator (04D).** When an aggregate or stream job returns no result at all, one bounded
+  validation job runs over the same interval: `search (<template>) | head <field_check_rows> | stats count AS
+  argus_total, count(<subject>) AS argus_f0, count(<timestamp>) AS argus_f1[, count(<tenant>) ...]`. It keeps
+  the approved-template pattern (the approved base search unchanged, an adapter-generated pipeline after it, no
+  values interpolated), returns counts only and is not subject-scoped (a scoped check could not tell a renamed
+  field from a true zero). Records in the sample but a mapped field counted zero: `mapping_field_missing`,
+  coverage `failed`, never zero. No record in the interval: the zero is true. The job is deleted afterwards.
+  `health()` runs it over the last day (`degraded`, `mapping_field_missing: <fields>`). `field_check_rows`
+  (option, default 10,000, max 1,000,000) bounds the sample (most recent events first): a field renamed only in
+  the latest events of a long interval is reported missing (failed, not zero), a field present in older events
+  only is not distinguished from sparse use.
+- **Retention (declared).** Splunk's own floor would need a `| metadata` or `tstats` search outside the
+  approved template, so it is declared: optional `retention_days` in the approved definition (the index's
+  `frozenTimePeriodInSecs`, as whole days, rounded down). Days before `now - retention_days` are `absent` /
+  `before_retention`, never zero. Unset: retention unknown, nothing is marked absent (older days may read as
+  zero; see the site check).
 - **Estimate / evidence.** Splunk gives a count only after the search runs, so `estimate()` reports rows as
   unknown. Results are job-scoped, so `evidence_lookup` is not offered; rerun the scoped search.
 
@@ -88,3 +104,8 @@ Run with an authorized analyst scope and record only counts and an internal repo
 5. Cancel a running stream and confirm the job is gone in the Job Inspector; confirm finished streams leave
    no job behind.
 6. Resume a stream within the job ttl (same total) and after it (`cursor_expired`, truncated coverage).
+7. Mapping validator: on a test sourcetype carrying the subject under another field name, confirm coverage
+   `failed` / `mapping_field_missing`; compare with a native `| fieldsummary` of the base search.
+8. Declared retention: set `retention_days` from `frozenTimePeriodInSecs`; confirm the run note counts the
+   periods before the floor and that the native earliest event (`| metadata type=sourcetypes`, run natively)
+   is not later than the floor.

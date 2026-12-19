@@ -6,6 +6,7 @@ carries a value, secret or encoded payload. Frequencies are counts of launches w
 period they were measured over; anything not measured completely stays None (unknown), never zero.
 """
 
+import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ from typing import Literal
 from pydantic import NonNegativeInt, PositiveInt
 
 from argus.contracts import Contract, Interval
+from argus.inference.redact import category
 
 from .lineage import base_name
 from .model import CommandConfig, ParsedCommand, RefKind, ShellFamily, TokenKind
@@ -23,6 +25,11 @@ ENCODED = "<encoded>"
 UNKNOWN_EXECUTABLE = "<unknown executable>"
 MAX_SHAPE_PARTS = 24  # executable + options/placeholders; longer skeletons end with "..."
 _PLACEHOLDER = {TokenKind.value: "<value>", TokenKind.positional: "<arg>", TokenKind.inline: "<code>"}
+OPTION = "<option>"
+UNEXPECTED_EXECUTABLE = "<executable>"
+# Families whose single-dash options are parameter names (-NoProfile), never a short flag with an attached value.
+_NAMED_PARAMETERS = {ShellFamily.powershell, ShellFamily.windows_script_host, ShellFamily.mshta}
+_SHORT_ATTACHED = re.compile(r"-[^-\s]..*", re.DOTALL)
 _CASE_INSENSITIVE = {ShellFamily.cmd, ShellFamily.powershell, ShellFamily.windows_script_host, ShellFamily.mshta}
 
 
@@ -53,18 +60,28 @@ ReviewConfig.model_rebuild()
 
 
 def shape(p: ParsedCommand) -> str:
-    """Executable + option skeleton without values. Consecutive identical placeholders collapse to one."""
+    """Executable + option skeleton without values. Consecutive identical placeholders collapse to one.
+
+    Shapes are shown to analysts and sent to models (framework mapping facts), so every part is a placeholder or a
+    `category()` token: a value attached to a short option (`-pVALUE`, `-uVALUE`; outside the families whose
+    single-dash options are parameter names) becomes `-p <value>`, and an option or executable name that is not
+    vocabulary-shaped becomes `<option>` / `<executable>`."""
     case_fold = p.family in _CASE_INSENSITIVE
     encoded_via = {r.via for r in p.script_refs if r.kind is RefKind.encoded_command and r.via}
-    exe = base_name(p.executable) or base_name(p.tokens[0].text if p.tokens else None) or UNKNOWN_EXECUTABLE
+    exe = base_name(p.executable) or base_name(p.tokens[0].text if p.tokens else None)
+    exe = UNKNOWN_EXECUTABLE if not exe else exe if category(exe) == exe else UNEXPECTED_EXECUTABLE
     parts = [exe]
     after_encoded = False
     for t in p.tokens[1:]:
         if t.kind is TokenKind.option:
             name, sep, _ = split_option(t.text)
-            parts.append(name.lower() if case_fold else name)
+            if not sep and p.family not in _NAMED_PARAMETERS and _SHORT_ATTACHED.match(name):
+                name, sep = name[:2], "attached"  # -pVALUE: the value is not part of the shape
+            bare = name.lstrip("-/\u2013\u2014\u2015")  # category() of the record text, before case folding
+            vocabulary = bool(bare) and len(bare) < len(name) and category(bare) == bare
+            parts.append(OPTION if not vocabulary else name.lower() if case_fold else name)
             after_encoded = t.text in encoded_via
-            if sep:  # attached value: -ec:..., --opt=...
+            if sep:  # attached value: -ec:..., --opt=..., -pVALUE
                 parts.append(ENCODED if after_encoded else "<value>")
                 after_encoded = False
             continue

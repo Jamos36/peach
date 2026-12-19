@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from argus.contracts import NormalizedEvent
-from argus.inference.redact import MARK, redact_secrets
+from argus.inference.redact import MARK, redact_secrets, strip_control
 
 from . import lex
 from .indicators import encoded_command, text_indicators
@@ -42,7 +42,6 @@ _IS_SCRIPT = re.compile(r"(?i)\." + _SCRIPT_EXT + r"$")
 _SCRIPT_IN_TEXT = re.compile(r"(?i)(?<![\w:\\/.~$-])(?:[A-Za-z]:)?[\w.\\/~$-]*[\w-]\." + _SCRIPT_EXT + r"(?![\w])")
 _URL = re.compile(r"(?i)\b(?:https?|ftps?|file|smb|wss?)://[^\s\"'<>|^`]+")
 _WIN_PATH = re.compile(r'^"?(?:[A-Za-z]:|\\\\)|\\|\.(?:exe|com|bat|cmd)"?$', re.IGNORECASE)
-_CONTROL = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u200b-\\u200f\\u202a-\\u202e\\u2066-\\u2069]")
 _SECURESTRING = re.compile(r"(?i)(convertto-securestring\s+(?:-string\s+)?)(\"[^\"]*\"|'[^']*'|[^\s;|)]+)")
 _SECRET_OPT = re.compile(r"(?i)^(?:--?|/)(?:password|passwd|pwd|pass|secret|token|api[_-]?key|apikey|"
                          r"access[_-]?key|client[_-]?secret|private[_-]?key|credentials?)[\w-]*$")
@@ -347,7 +346,7 @@ class _Parser:
 
     def _secrets(self, raw: _Raw, base: str) -> None:
         """Argument-position secrets the text patterns cannot see; their values are masked everywhere."""
-        w, found = raw.words, self.secrets
+        w, found = [strip_control(x) for x in raw.words], self.secrets  # invisible characters cannot hide an option
         net_use = base in ("net", "net1") and any(x.lower() == "use" for x in w[1:3])
         for i, t in enumerate(w[1:], 1):
             nxt = w[i + 1] if i + 1 < len(w) else None
@@ -366,10 +365,11 @@ class _Parser:
     def clean(self, text: str | None) -> str | None:
         if text is None:
             return None
+        text = strip_control(text)  # first: control/format characters cannot split a secret or keyword
         for v in sorted((s for s in self.secrets if s), key=len, reverse=True):
             text = text.replace(v, MARK) if len(v) >= 4 else \
                 re.sub(r"(?<![\w])" + re.escape(v) + r"(?![\w])", MARK, text)
-        text = redact_secrets(_SECURESTRING.sub(r"\1" + MARK, _CONTROL.sub("", text)))
+        text = redact_secrets(_SECURESTRING.sub(r"\1" + MARK, text))
         return text[: self.cfg.max_chars]
 
     # --- output -------------------------------------------------------------------------------------------------

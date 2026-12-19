@@ -259,6 +259,22 @@ export function binLabel(b: Bin, level?: Level): string {
   return `${s.slice(0, 10)} ${s.slice(11, 19)}`;
 }
 
+/** Short tick label for the time axis: below a day the breadcrumb already names the date, so only the time shows. */
+export function axisLabel(b: Bin, level: Level): string {
+  const s = new Date(b.start).toISOString();
+  if (level === "hour" || level === "minute") return s.slice(11, 16);
+  if (level === "second") return s.slice(11, 19);
+  return binLabel(b, level);
+}
+
+/** Every k-th bin, with k chosen so each label (11px axis text, about 6.6 units per character) fits its slot. */
+export function axisTicks(bins: Bin[], level: Level, width: number): Bin[] {
+  if (bins.length === 0) return bins;
+  const need = axisLabel(bins[0]!, level).length * 6.6 + 8;
+  const step = Math.max(1, Math.ceil(need / (width / bins.length)));
+  return bins.filter((_, i) => i % step === 0);
+}
+
 export interface Crumb {
   label: string;
   view: View;

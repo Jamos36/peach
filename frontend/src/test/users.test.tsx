@@ -48,6 +48,23 @@ describe("users page", () => {
     expect(body(call?.[1]).roles).toEqual(["analyst", "approver"]);
   });
 
+  it("clears the new-account form after a creation so the next account starts without roles (browser e2e finding)", async () => {
+    const fn = stubApi({
+      "/auth/me": { body: admin }, "/modules": { body: modulesResponse([core]) }, "/admin/users": { body: [ACCOUNT] },
+      "POST /admin/users": { status: 201, body: { ...ACCOUNT, user_id: "user-3", username: "user-b" } },
+    });
+    renderAt("/setup/users");
+    const form = within((await screen.findByRole("heading", { name: "New account" })).closest("form")!);
+    await userEvent.type(form.getByLabelText("Username"), "user-b");
+    await userEvent.type(form.getByLabelText(/Initial password/), "testpass0001");
+    await userEvent.click(form.getByLabelText("Analyst"));
+    await userEvent.click(form.getByRole("button", { name: "Create account" }));
+    expect(await form.findByText("Account created.")).toBeTruthy();
+    expect(body(fn.mock.calls.find(([u, i]) => String(u).endsWith("/admin/users") && i?.method === "POST")?.[1]).roles).toEqual(["analyst"]);
+    expect((form.getByLabelText("Username") as HTMLInputElement).value).toBe("");
+    expect((form.getByLabelText("Analyst") as HTMLInputElement).checked).toBe(false);
+  });
+
   it("disables an account and ends its sessions", async () => {
     const fn = stubApi({
       "/auth/me": { body: admin }, "/modules": { body: modulesResponse([core]) }, "/admin/users": { body: [ACCOUNT] },

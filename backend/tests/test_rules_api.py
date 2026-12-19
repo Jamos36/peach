@@ -99,7 +99,67 @@ def counts(e) -> dict[str, int]:
         return {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("alerts", "cases")}
 
 
+def race(monkeypatch, module, name, a, b):
+    """Forced interleaving (pattern of tests/test_db_idempotency.py): `a` stops right after its first call of
+    module.name (its check) until `b` has started its conflicting write, then carries on. Returns (a, b) results."""
+    import threading
+    import time
+    real, checked, go, out = getattr(module, name), threading.Event(), threading.Event(), {}
+
+    def paused(*args, **kw):
+        result = real(*args, **kw)
+        if not checked.is_set():
+            checked.set()
+            assert go.wait(10)
+            time.sleep(0.2)  # b is now waiting on the lock (or, unserialized, has committed)
+        return result
+
+    monkeypatch.setattr(module, name, paused)
+
+    def run(key, fn, before=None, after=None):
+        if before is not None:
+            assert before.wait(10)
+        if after is not None:
+            after.set()
+        try:
+            out[key] = fn()
+        except Exception as e:  # noqa: BLE001 - asserted by the caller
+            out[key] = e
+
+    threads = [threading.Thread(target=run, args=("a", a)), threading.Thread(target=run, args=("b", b, checked, go))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    return out["a"], out["b"]
+
+
 # Revisions and approvals --------------------------------------------------------------------------------------
+def test_an_edit_racing_a_shadow_approval_leaves_no_live_approval_on_a_superseded_revision(env, monkeypatch):
+    """Sentinel M1: approve_shadow serializes and re-checks the revision is current inside the lock."""
+    from argus.rules import store as rstore
+    from argus.rules.model import RuleDefinition
+    r = create(env).json()
+    rid = r["rule_id"]
+    assert propose(env, rid, 1).status_code == 200
+    with env.db.transaction() as conn:
+        author, approver = (conn.execute("SELECT id FROM users WHERE username = ?", (n,)).fetchone()[0]
+                            for n in ("user-a", "approver-1"))
+
+    def approve_a():
+        with env.db.transaction() as conn:
+            return rstore.approve_shadow(conn, approver, rid, 1, r["content_hash"])
+
+    def edit_b():
+        with env.db.transaction() as conn:
+            return rstore.new_revision(conn, author, rid, RuleDefinition.model_validate(definition(z=4.0)))
+
+    race(monkeypatch, rstore, "get_revision", approve_a, edit_b)
+    with env.db.transaction() as conn:
+        first = rstore.get_revision(conn, rid, 1)
+    assert first.state == "superseded" and first.live_approval("shadow") is None
+
+
 
 def test_revisions_are_hashed_and_approval_binds_to_the_reviewed_hash(env):
     r = create(env)
@@ -253,6 +313,29 @@ def test_replay_reports_unavailable_inputs_and_respects_case_scope(env):
     assert replay(env, rid, user="user-b").status_code == 404  # not a member of the job's case
     rep = replay(env, rid).json()["replay_id"]
     assert env.c.get(f"{API}/rules/{rid}/revisions/1/replays/{rep}", headers=env.h["user-b"]).status_code == 404
+
+
+def test_replays_of_a_revision_are_listed_as_counts_for_approvers_and_case_members(env):
+    """Browser e2e finding: the limited-rollout form needed a replay id the approver could not see. The list gives
+    each replay's forecast and evidence counts (no job ids or case content) to rules.approve holders; analysts see
+    the replays over runs of their own cases."""
+    rid = create(env).json()["rule_id"]
+    first = replay(env, rid).json()["replay_id"]
+    second = replay(env, rid, min_forecast_days=5).json()["replay_id"]
+    r = env.c.get(f"{API}/rules/{rid}/revisions/1/replays", headers=env.h["approver-1"])
+    assert r.status_code == 200, r.json()
+    got = r.json()
+    assert [x["replay_id"] for x in got] == [second, first]  # newest first
+    x = got[1]
+    assert x["requested_by"] == "user-a" and x["runs"] == 1 and x["examined_days"] == 4
+    assert (x["matches"], x["would_alert"]) == (3, 2) and x["forecast"]["max_per_day"] == 1
+    assert x["current"] is True and x["created_at"]
+    assert got[0]["forecast"]["state"] == "insufficient_coverage"
+    assert env.job not in r.text  # counts only for approvers: no run ids
+    mine = env.c.get(f"{API}/rules/{rid}/revisions/1/replays", headers=env.h["user-a"])
+    assert [x["replay_id"] for x in mine.json()] == [second, first]
+    assert env.c.get(f"{API}/rules/{rid}/revisions/1/replays", headers=env.h["user-b"]).json() == []
+    assert env.c.get(f"{API}/rules/{rid}/revisions/9/replays", headers=env.h["approver-1"]).status_code == 404
 
 
 # Shadow ------------------------------------------------------------------------------------------------------

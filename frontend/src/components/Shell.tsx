@@ -64,10 +64,11 @@ export function Shell({ children, user, onLogout }: { children: ReactNode; user:
   const data = useModules();
   const [collapsed, setCollapsed] = useState(readCollapsed);
   // 16B: the contextual assistant, only when its module is available. Open state and conversation: memory only.
-  const assistantOn = isAvailable(data, "assistant");
-  const [assistantOpen, setAssistantOpen] = useState(false);
   const { pathname } = useLocation();
   const perms = permissionsOf(user);
+  // The assistant's endpoints need investigations.write (analysts); other roles are not offered it.
+  const assistantOn = isAvailable(data, "assistant") && perms.has("investigations.write");
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const first = useRef(true);
 
   useEffect(() => {

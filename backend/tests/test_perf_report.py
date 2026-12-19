@@ -59,7 +59,8 @@ def test_real_tiny_run_reports_stage_metrics_limits_and_peaks(env):
     tokens = _metric(r, "tokens")
     assert (tokens["limit_state"], tokens["actual"], tokens["actual_state"]) == ("unset", 0, "measured")
     queries = _metric(r, "queries", "source:src-1")
-    assert queries["actual_state"] == "not_measured" and "not counted per source" in queries["note"]
+    # one query per page fetch that contacts the source, as in planned runs (browser e2e finding)
+    assert queries["actual_state"] == "measured" and queries["actual"] >= 3
     assert _metric(r, "spill_bytes")["actual"] == 0  # nothing spilled: measured zero
     rss = _metric(r, "rss_bytes", "process")
     assert rss["actual_kind"] == "peak" and "in-process" in rss["note"]

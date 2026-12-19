@@ -33,10 +33,12 @@ A deployment holds one discovery configuration at a time and reads the analytics
 2. Run, or re-run, the held-out case scopes under it (test runs, same subjects, sources and intervals as adjudicated). Note the run ids per case.
 3. Collect promptly. Candidates are computed from the run's expiring deviations.
 
+Create the record key once per comparison, in the store and outside any checkout: `head -c 32 /dev/urandom > /store/.../record.key` (at least 32 bytes; `chmod 600`). Every collection and the comparison input name the same key file. Subject references are kept only as HMAC-SHA256 digests under this key, so they cannot be tested against guessed names without it. A comparison refuses collections made under another key (`record_key_mismatch`).
+
 Spec (JSON, in the store):
 
 ```json
-{"label": "cfg-a", "analytics_file": "/store/.../analytics.json", "discovery_file": "/store/.../discovery.json",
+{"label": "cfg-a", "record_key_file": "/store/.../record.key", "analytics_file": "/store/.../analytics.json", "discovery_file": "/store/.../discovery.json",
  "rules": [{"rule_id": "...", "revision": 1, "revision_hash": "<sha256>"}], "job_ids": ["..."]}
 ```
 
@@ -47,12 +49,12 @@ python -m argus.evaluation.compare_configs collect --spec /store/.../cfg-a.spec.
 
 The collection is read-only. The client has no write allowlist and requests no model review. It reads only the statistics-only candidate list. For each run, it records:
 
-- the ranked candidate windows: rank, the subject as a truncated SHA-256, the period and the count of gap days;
+- the ranked candidate windows: rank, the subject as a keyed digest (record key), the period and the count of gap days;
 - an analytics check: the parameters the run recorded against the approved file. The result is `match`, `mismatch` with the differing fields, or `unavailable`;
 - a partial discovery check: `review_top_k` and `max_candidates` only, because the deployment does not expose its discovery configuration. The operator remains responsible for the installed file;
 - `/usage` token totals and the 09C reconciliation summary.
 
-It also records the configuration hashes and version labels, the file SHA-256s, the rule revisions (`verified`, `hash_mismatch` or `unavailable`) and `GET /version`. It writes `<label>.collection.json` and `.md`.
+It also records the record key id (not the key), the configuration hashes and version labels, the file SHA-256s, the rule revisions (`verified`, `hash_mismatch` or `unavailable`) and `GET /version`. It writes `<label>.collection.json` and `.md`.
 
 ## 3. Compare (offline)
 
@@ -66,7 +68,7 @@ Input (JSON, in the store; schema in `backend/src/argus/evaluation/compare_confi
             "interval": {"start": "...Z", "end": "...Z"}, "job_ids": {"cfg-a": ["..."], "cfg-b": ["..."]}}],
  "configurations": [{"label": "cfg-a", "collection_file": "/store/records/cfg-a.collection.json"}],
  "budget": {"kind": "top_k_per_subject", "k": 1}, "minutes_per_window": null, "tolerance_days": 0,
- "review_log_file": null}
+ "review_log_file": null, "record_key_file": "/store/.../record.key"}
 ```
 
 The budget, tolerance and minutes are placeholders. The reviewer sets them **before** collection (P-007). Budget kinds:

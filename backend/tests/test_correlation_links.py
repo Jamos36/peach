@@ -173,3 +173,23 @@ def test_config_rejects_inconsistent_rules():
                 case_insensitive=False)
     with pytest.raises(ValidationError):
         cfg(context=(ContextRule(kind="k", note="n", key_rule="missing"),))
+
+
+def test_key_digests_are_keyed_not_salted_with_the_visible_run_id(tmp_path):
+    """L4: a shared key's digest is an HMAC under a per-run secret derived from the deployment key, so it cannot be
+    recomputed from the (visible) run id and a guessed value."""
+    import hashlib
+
+    from argus.correlation.links import run_key
+    from argus.settings import Settings
+
+    one, two = Settings(state_dir=tmp_path / "a"), Settings(state_dir=tmp_path / "b")
+    key = run_key(one, "run-1")
+    assert key == run_key(one, "run-1") and key != run_key(two, "run-1") and key != run_key(one, "run-2")
+    assert "run-1" not in key
+    r = correlate(frame(ev(1, "src-1", 0, "hash-0000abcd"), ev(2, "src-2", 252, "HASH-0000ABCD")),
+                  anchor_on(("src-1", "eid-1")), WINDOW, cfg(), {}, salt=key)
+    (lk,) = links(r)
+    plain = hashlib.sha256(b"run-1|file_hash|hash-0000abcd").hexdigest()[:12]
+    salted = hashlib.sha256(f"{key}|file_hash|hash-0000abcd".encode()).hexdigest()[:12]
+    assert lk.keys[0].key_digest not in (plain, salted) and len(lk.keys[0].key_digest) >= 16

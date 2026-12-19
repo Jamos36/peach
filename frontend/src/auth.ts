@@ -6,10 +6,10 @@ import type { User } from "./api/client";
 
 /** Mirrors the role_permissions seeded by the migrations, for servers whose /auth/me lists no permissions. */
 const ROLE_PERMISSIONS: Record<string, string[]> = {
-  admin: ["admin.settings", "admin.sources", "admin.users", "cases.assign_owner", "rules.pause"],
+  admin: ["admin.settings", "admin.sources", "admin.users", "cases.assign_owner", "rules.pause", "sources.read"],
   alert_reviewer: ["alerts.read", "alerts.review"],
   analyst: ["alerts.create", "alerts.read", "cases.read", "cases.write", "evidence.preserve.request", "evidence.read",
-    "exports.read", "investigations.read", "investigations.write", "rules.pause", "rules.read", "rules.write"],
+    "exports.read", "investigations.read", "investigations.write", "rules.pause", "rules.read", "rules.write", "sources.read"],
   approver: ["aigov.exceptions.approve", "evidence.preserve.authorize", "production.approve", "rules.approve",
     "rules.pause", "rules.read", "rules.rollout", "scopes.approve"],
 };

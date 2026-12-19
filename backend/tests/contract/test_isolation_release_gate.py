@@ -145,7 +145,7 @@ ASSISTANT = AssistantConfig(plan=MODEL_LIMITS, ask=SESSION)
 
 TASKS = ("discovery.context", "discovery.challenge", "commands.summary", "detection.mapping", "assistant.plan",
          "assistant.ask", "rules.proposal")
-CLASSES = ("metadata", "identity", "event_fields", "command_text")
+CLASSES = ("metadata", "identity", "event_fields", "command_text", "free_text_content")
 SESSION_TOOLS = {"get_events", "get_event", "get_counts"}
 # The complete tool set each model path may offer (fixed in code). Anything else is an injected capability.
 EXPECTED_TOOLS = {"discovery.context": SESSION_TOOLS, "discovery.challenge": SESSION_TOOLS,

@@ -359,3 +359,37 @@ def test_concurrent_calls_of_one_job_share_the_budget(settings, db):
     results = asyncio.run(main())
     assert sum(isinstance(r, InferenceBudgetExhausted) for r in results) == 2
     assert ledger.totals().tokens <= 8 + 7  # at most the last response past the budget
+
+
+def test_uncapped_concurrent_grants_reserve_their_caps(db):
+    """M5: a grant under a job budget reserves its caps even when the budget did not cap it, so two concurrent
+    calls of 6000 tokens on a 10000 budget cannot both be granted 6000."""
+    s = Scheduler()
+    r = route(max_concurrent=4, max_queued=4)
+    ledger = UsageLedger(db, db.job_id, JobBudget(tokens=10000, requests=10))
+    grants = []
+
+    async def one(gate: asyncio.Event):
+        async with s.slot(r, bg(db.job_id, ledger), tokens=6000, requests=4, timeout=5) as grant:
+            grants.append(grant)
+            await gate.wait()
+            grant.used(Counters(requests=1, input_tokens=100, output_tokens=100))
+
+    async def main():
+        gate = asyncio.Event()
+        tasks = [asyncio.ensure_future(one(gate)) for _ in range(2)]
+        while len(grants) < 2:
+            await asyncio.sleep(0)
+        gate.set()
+        await asyncio.gather(*tasks)
+
+    asyncio.run(main())
+    assert sorted(g.tokens for g in grants) == [4000, 6000]
+    assert sum(g.tokens for g in grants) <= 10000 and sum(g.requests for g in grants) <= 10
+    assert ledger.totals().tokens == 400  # unused reservations released after measured usage
+
+    async def later():
+        async with s.slot(r, bg(db.job_id, ledger), tokens=6000, requests=4, timeout=5) as grant:
+            return grant.tokens
+
+    assert asyncio.run(later()) == 6000  # 9600 left: nothing stays reserved

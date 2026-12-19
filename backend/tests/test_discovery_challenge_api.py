@@ -52,7 +52,8 @@ class TwoRoutes(Inference):
 
     def __init__(self, scripts: dict[str, Recorder]):
         providers = [ModelProvider(id=f"prov-{n}", kind="openai_compatible", base_url=f"http://llm-{n}.internal",
-                                   assignments={task: f"m-{n}"}, allowed_data_classes=("event_fields",))
+                                   assignments={task: f"m-{n}"},
+                                   allowed_data_classes=("event_fields", "free_text_content"))
                      for n, task in ((1, "discovery.context"), (2, "discovery.challenge"))]
         super().__init__(Settings(), providers)
         self.scripts = scripts
@@ -227,6 +228,17 @@ def test_inference_module_off_still_verifies_deterministically(tmp_path):
     assert rec["result_version"] is None and body["finding"]["finding"]["version"] == 1  # nothing changed
 
 
+def test_view_reports_a_missing_challenge_route_before_any_challenge(env):
+    """Browser e2e finding: with inference on but no provider assigned to discovery.challenge, the finding page
+    announced an independent model session; the view now reports the route as unavailable up front."""
+    fid = keep(env)
+    view = env.c.get(f"{API}/findings/{fid}/challenges", headers=env.h["user-a"]).json()
+    assert view["model"] == {"available": True, "reason": None}  # both routes configured
+    offline(env)
+    view = env.c.get(f"{API}/findings/{fid}/challenges", headers=env.h["user-a"]).json()
+    assert view["model"] == {"available": False, "reason": "route_not_configured"}
+
+
 # Analyst decisions ------------------------------------------------------------------------------------------
 
 def test_analyst_override_is_recorded_and_kept_by_later_challenges(env):
@@ -361,3 +373,43 @@ def test_challenge_never_pads_claims_or_findings(env):
     assert view["finding"]["event_refs"]  # references retained for the evidence trail
     listed = env.c.get(f"{API}/cases/{env.case}/findings", headers=env.h["user-a"]).json()
     assert len(listed) == 1
+
+
+def test_concurrent_deepen_requests_cannot_exceed_the_limit(env, monkeypatch):
+    """Sentinel L7: the deepen slot is reserved atomically before the (long) model call, so a second request racing
+    the first finds the limit reached instead of also running."""
+    import threading
+    import time
+
+    from argus.api import challenge_routes
+    fid = keep(env)
+    env.scripts["discovery.challenge"] = Recorder([verdicts()])
+    real, calling, go, out = challenge_routes._model, threading.Event(), threading.Event(), {}
+
+    def paused(*a, **k):
+        if not calling.is_set():
+            calling.set()
+            assert go.wait(10)
+            time.sleep(0.2)
+        return real(*a, **k)
+
+    monkeypatch.setattr(challenge_routes, "_model", paused)
+    body = {"base_version": 1, "before": 1, "after": 1, "reason": "r"}
+
+    def a():
+        out["a"] = post(env, fid, "deepen", body)
+
+    def b():
+        assert calling.wait(10)
+        out["b"] = post(env, fid, "deepen", body)
+        go.set()
+
+    threads = [threading.Thread(target=a), threading.Thread(target=b)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert out["a"].status_code == 200, out["a"].json()
+    assert (out["b"].status_code, out["b"].json()["code"]) == (409, "deepen_limit_reached")
+    view = env.c.get(f"{API}/findings/{fid}/challenges", headers=env.h["user-a"]).json()
+    assert view["deepen"]["remaining"] == 0 and [r["kind"] for r in view["records"]].count("deepen") == 1

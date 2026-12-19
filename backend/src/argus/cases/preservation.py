@@ -7,8 +7,8 @@ authorization the API reads the record again through the run's evidence lookup u
 and run scope, and `preserve` stores a minimal excerpt in `retained_evidence`:
 
 - selected normalized fields only (time, precision, subject and device tokens, action, resource, outcome, process
-  name), each secret-redacted (`argus.inference.redact.redact_secrets`), stripped of control characters and capped
-  at FIELD_MAX_CHARS; the whole canonical body is refused over MAX_EXCERPT_BYTES;
+  name), stripped of control and format characters, then secret-redacted (`argus.inference.redact.redact_secrets`)
+  and capped at FIELD_MAX_CHARS; the whole canonical body is refused over MAX_EXCERPT_BYTES;
 - integrity metadata: source id, raw locator, source event id, mapping version, retrieved_at, requester,
   authorizer, case, request id and reason, all inside the hashed body; `sha256` covers the canonical JSON
   (sorted keys, compact separators, UTF-8), so any later change to the stored body is detected by `verify`.
@@ -18,7 +18,6 @@ The excerpt expires under the site retention policy for `retained_evidence` (non
 
 import hashlib
 import json
-import re
 import sqlite3
 import uuid
 from datetime import datetime, timedelta
@@ -33,10 +32,10 @@ from argus.inference.redact import redact_secrets
 EXCERPT_KIND = "excerpt/1"
 FIELD_MAX_CHARS = 512
 MAX_EXCERPT_BYTES = 8192
-_CONTROL = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u200b-\\u200f\\u202a-\\u202e\\u2066-\\u2069]")
 _REF = TypeAdapter(EventRef)
 
-RequestState = Literal["pending", "preserved", "refused", "failed", "withdrawn"]
+RequestState = Literal["pending", "authorizing", "preserved", "refused", "failed", "withdrawn"]
+CLAIM_TIMEOUT = timedelta(minutes=15)  # a claim left by a crashed process may be taken again after this
 
 
 class PreservationRefused(Exception):
@@ -120,7 +119,7 @@ def digest(text: str) -> str:
 def _clean(value: str | None) -> str | None:
     if value is None:
         return None
-    text = _CONTROL.sub("", redact_secrets(value))
+    text = redact_secrets(value)  # control/format characters stripped before redaction
     return text[:FIELD_MAX_CHARS] + " [truncated]" if len(text) > FIELD_MAX_CHARS else text
 
 
@@ -170,7 +169,7 @@ def request(conn: sqlite3.Connection, *, case_id: str, job_id: str, ref: EventRe
         raise PreservationRefused(422, "reason_required", "a preservation request needs a reason")
     key = ref_key(ref)
     if conn.execute("SELECT 1 FROM preservation_requests WHERE case_id = ? AND job_id = ? AND ref_key = ? AND "
-                    "state IN ('pending', 'preserved')", (case_id, job_id, key)).fetchone():
+                    "state IN ('pending', 'authorizing', 'preserved')", (case_id, job_id, key)).fetchone():
         raise PreservationRefused(409, "already_requested", "this reference already has a pending request or a "
                                                             "preserved excerpt in the case")
     rid = f"prq-{uuid.uuid4().hex}"
@@ -197,11 +196,32 @@ def check_decider(conn: sqlite3.Connection, request_id: str, decider: str) -> Re
     return req
 
 
+def claim(conn: sqlite3.Connection, request_id: str, decider: str, now: datetime | None = None) -> str:
+    """Take a pending request for authorization in one conditional update (state 'authorizing', decided_by the
+    approver). Returns the claim token to pass to `decide`. Raises not_pending when another decision or claim got
+    there first. A claim older than CLAIM_TIMEOUT (its process died) may be taken again; the earlier holder's
+    `decide` then fails and its transaction, including any excerpt, rolls back."""
+    now = now or now_utc()
+    token = ts(now)
+    cur = conn.execute("UPDATE preservation_requests SET state = 'authorizing', decided_by = ?, decided_at = ? "
+                       "WHERE id = ? AND (state = 'pending' OR (state = 'authorizing' AND decided_at < ?))",
+                       (decider, token, request_id, ts(now - CLAIM_TIMEOUT)))
+    if cur.rowcount != 1:
+        raise PreservationRefused(409, "not_pending", "the request was already decided")
+    return token
+
+
 def decide(conn: sqlite3.Connection, request_id: str, decider: str, state: RequestState, *, note: str | None = None,
-           failure_code: str | None = None, evidence_id: str | None = None) -> RequestView:
-    conn.execute("UPDATE preservation_requests SET state = ?, decided_by = ?, decided_at = ?, decision_note = ?, "
-                 "failure_code = ?, evidence_id = ? WHERE id = ? AND state = 'pending'",
-                 (state, decider, ts(now_utc()), (note or "").strip() or None, failure_code, evidence_id, request_id))
+           failure_code: str | None = None, evidence_id: str | None = None, claim: str | None = None) -> RequestView:
+    """Record the decision. Without `claim` the request must still be pending; with it, still held by this claim.
+    Raises not_pending otherwise (a concurrent decision won), so the caller's transaction rolls back."""
+    held = "state = 'authorizing' AND decided_by = ? AND decided_at = ?" if claim else "state = 'pending'"
+    cur = conn.execute("UPDATE preservation_requests SET state = ?, decided_by = ?, decided_at = ?, decision_note = ?, "
+                       f"failure_code = ?, evidence_id = ? WHERE id = ? AND {held}",
+                       (state, decider, ts(now_utc()), (note or "").strip() or None, failure_code, evidence_id,
+                        request_id, *((decider, claim) if claim else ())))
+    if cur.rowcount != 1:
+        raise PreservationRefused(409, "not_pending", "the request was already decided")
     return get_request(conn, request_id)
 
 

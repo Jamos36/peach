@@ -507,7 +507,7 @@ Authoring controls (New rule, Draft with model, Save, Propose, Run replay) are s
 - A ceiling breach or an over-budget forecast pauses only the affected rule ("Paused automatically"), or all rules for the global ceiling. It raises one **Operational warning**, which you **Acknowledge**.
 - Rule alerts are never created from test runs, and never while production is off.
 
-**Workflows** (**New workflow**, analysts) route a rule's would-be alerts through enrichment, model review and a queue, all inside one approved scope. They never publish anything themselves.
+**Workflows** (**New workflow**, analysts) route a rule's would-be alerts through enrichment, model review and a queue, all inside one approved scope. They never publish anything themselves. Approvers are never case members: they see every workflow's definition, hash and validation issues and approve it without access to the case's content.
 
 ---
 
@@ -537,7 +537,7 @@ To preserve a live record, an analyst member uses **Request preservation**, give
 
 An approver opens **Preservation requests** and sees only the reference and the reason, never the record. They choose **Authorize** (decision note optional) or **Refuse** (decision note required). Their own requests never appear there.
 
-Authorizing reads the record once, under the requester's case access, and stores a bounded excerpt with secrets removed and a SHA-256. **Verify again** recomputes the hash and shows **Integrity verified** or **Integrity mismatch**. Excerpts expire under the site retention policy. Session-level AI summaries cannot be retained.
+Authorizing first claims the request (state "authorizing"): while the record is read, another approver's **Authorize** or **Refuse** and the requester's **Withdraw** answer "already decided", so a request is decided exactly once. If the requester's account was disabled or lost case access, the request fails and nothing is stored. Authorizing then reads the record once, under the requester's case access, and stores a bounded excerpt with secrets removed and a SHA-256. **Verify again** recomputes the hash and shows **Integrity verified** or **Integrity mismatch**. Excerpts expire under the site retention policy. Session-level AI summaries cannot be retained.
 
 ### Reports
 

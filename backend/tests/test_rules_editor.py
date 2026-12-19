@@ -31,8 +31,7 @@ def env(tmp_path):
         e.reviewer = uid
         out = create_user(conn, "reviewer-2", "testpass0001", {"alert_reviewer"})  # not in the case
         e.outsider = out
-        a2 = create_user(conn, "approver-2", "testpass0001", {"approver"})
-        conn.execute("INSERT INTO case_members (case_id, user_id) VALUES (?, ?)", (e.case, a2))
+        a2 = create_user(conn, "approver-2", "testpass0001", {"approver"})  # approvers are never case members
         e.h["approver-2"] = {"Authorization": f"Bearer {create_session(conn, a2, DAY)}"}
     store(e.db, e.job, ANALYTICS, (dev(3, 4.0), dev(4, 3.5), dev(6, 1.0), dev(8, 9.0)))
     return e
@@ -228,7 +227,13 @@ def test_workflow_edits_invalidate_approval_and_approval_revalidates(env):
     assert approve(1, rev["content_hash"]).json()["code"] == "invalid_state"
     assert env.c.post(f"{base}/1/propose", headers=env.h["user-a"]).json()["state"] == "proposed"
     assert approve(1, "sha256:other").json()["code"] == "hash_mismatch"
-    assert approve(1, rev["content_hash"], user="approver-1").status_code == 404  # approver-1 is not in the case
+    # Sentinel M2: approvers cannot be case members (D-013); they read the definition, its hash and issues and
+    # approve on scope existence alone, without any case content
+    seen = env.c.get(f"{API}/rules/workflows/{wid}", headers=env.h["approver-1"])
+    assert seen.status_code == 200 and seen.json()[0]["content_hash"] == rev["content_hash"]
+    assert [w["workflow_id"] for w in env.c.get(f"{API}/rules/workflows", headers=env.h["approver-1"]).json()] == [wid]
+    assert env.c.get(f"{API}/cases/{env.case}", headers=env.h["approver-1"]).status_code in (403, 404)
+    assert env.c.get(f"{API}/rules/workflows/wfl-none", headers=env.h["approver-1"]).status_code == 404
     ok = approve(1, rev["content_hash"])
     assert ok.status_code == 200 and ok.json()["state"] == "approved"
     edited = env.c.post(base, json={"definition": with_step(defn, 1, subjects="scope")}, headers=env.h["user-a"])

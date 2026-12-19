@@ -47,6 +47,7 @@ from argus.cases import preservation as pv
 from argus.cases import selection as sel
 from argus.contracts import Contract, ErrorEnvelope, EventRef, Interval, RunPlan, UtcDatetime
 from argus.db import audit, get_source, now_utc, retention_expiry, ts
+from argus.db.idempotency import serialize
 from argus.discovery import challenge as ch
 from argus.discovery import findings as finding_store
 from argus.evaluation import reconcile
@@ -468,6 +469,7 @@ def sign_off(case_id: str, body: SignOffRequest, request: Request, conn: Conn, w
         audit(conn, who.user_id, "report.sign_off", "case", case_id, "reconciliation_unacknowledged")
         raise ApiError(409, "reconciliation_unacknowledged", "acknowledge the omitted periods and unresolved "
                        "identities shown in the report's reconciliation before signing", {"job_ids": pending})
+    serialize(conn)  # number and insert under the write lock: a concurrent sign-off gets the next number
     version = conn.execute("SELECT coalesce(max(version), 0) + 1 FROM report_versions WHERE case_id = ? AND "
                            "scope_kind = ? AND job_id IS ? AND finding_id IS ?",
                            (case_id, scope.kind, scope.job_id, scope.finding_id)).fetchone()[0]

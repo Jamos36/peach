@@ -10,6 +10,7 @@ import { api, describeError, type Investigation, type JobState, type SourceStatu
 import { CountChart, countBy } from "../components/CountChart";
 import { Result, useLoad, type Load } from "../components/Load";
 import { Chip, EmptyState, ErrorText, Page, SetupActions } from "../components/ui";
+import { permissionsOf, useUser } from "../auth";
 import { investigationBlocker, isAvailable, useModules } from "../modules";
 import { BookmarkList } from "../workspace/Bookmarks";
 import type { WidgetId } from "../workspace/api";
@@ -18,12 +19,13 @@ import { StateChip } from "./Investigation";
 import { formatUtc } from "./investigationForm";
 import { periodText } from "./timeline/RankedPeriods";
 
-export const WIDGETS: Record<WidgetId, { title: string; module?: string }> = {
-  my_investigations: { title: "My open investigations" },
-  runs_attention: { title: "Runs needing attention" },
-  alerts_queue: { title: "Alert queue", module: "alerts" },
-  findings_review: { title: "Findings awaiting a decision" },
-  source_status: { title: "Source status" },
+// `permission`: the widget's data needs it (server-enforced); without it the widget is not offered (21B role-aware UI).
+export const WIDGETS: Record<WidgetId, { title: string; module?: string; permission?: string }> = {
+  my_investigations: { title: "My open investigations", permission: "investigations.read" },
+  runs_attention: { title: "Runs needing attention", permission: "investigations.read" },
+  alerts_queue: { title: "Alert queue", module: "alerts", permission: "alerts.read" },
+  findings_review: { title: "Findings awaiting a decision", permission: "cases.read" },
+  source_status: { title: "Source status", permission: "sources.read" },
   bookmarks: { title: "Bookmarks" },
 };
 export const DEFAULT_LAYOUT = Object.keys(WIDGETS) as WidgetId[];
@@ -241,7 +243,10 @@ export function Overview() {
   const ws = useWorkspace();
   const blocker = investigationBlocker(data);
   const [customizing, setCustomizing] = useState(false);
-  const available = DEFAULT_LAYOUT.filter((w) => !WIDGETS[w].module || isAvailable(data, WIDGETS[w].module!));
+  const user = useUser();
+  const perms = user ? permissionsOf(user) : null;
+  const available = DEFAULT_LAYOUT.filter((w) => (!WIDGETS[w].module || isAvailable(data, WIDGETS[w].module!))
+    && (!WIDGETS[w].permission || !perms || perms.has(WIDGETS[w].permission!)));
   const layout = (ws.load.state === "ok" ? ws.load.value.layout : DEFAULT_LAYOUT).filter((w) => available.includes(w));
   const needRuns = layout.includes("my_investigations") || layout.includes("runs_attention");
   const [runs, retryRuns] = useLoad(useCallback((s: AbortSignal) => (needRuns ? api.investigations(s) : Promise.resolve([])), [needRuns]));

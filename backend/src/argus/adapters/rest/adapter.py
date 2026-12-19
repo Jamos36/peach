@@ -39,13 +39,16 @@ from argus.settings import Settings
 
 from ..common import (
     MappingNotApproved,
+    Now,
     RecordMapper,
     SourceError,
     coverage,
+    declared_retention_start,
     decode_cursor,
     encode_cursor,
     explicit_buckets,
     flatten,
+    utc_now,
 )
 from .config import RestConnector
 
@@ -109,7 +112,9 @@ class RestAdapter:
         transport: httpx.AsyncBaseTransport | None = None,
         sleep: Sleep = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
+        now: Now = utc_now,
     ):
+        """`now`: wall clock for the declared retention floor (connector.retention_days)."""
         if not (connector.approved and connector.approved_by):
             raise MappingNotApproved(f"connector {connector.id}:{connector.version} is not approved")
         if connector.auth and not source.secret_ref:
@@ -135,6 +140,7 @@ class RestAdapter:
             TokenBucket(rl.requests_per_second, rl.burst, clock),
         )
         self._cancelled: set[str] = set()
+        self._now = now
 
     @property
     def source_id(self) -> str:
@@ -154,6 +160,7 @@ class RestAdapter:
             snapshot_pagination=False,
             fields=("timestamp", "subject_ref", *sorted(self.c.mapping.fields)),
             max_page_size=self.c.page_size,
+            retention_start=declared_retention_start(self.c.retention_days, self._now),
         )
 
     async def health(self) -> SourceHealth:

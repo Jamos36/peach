@@ -6,6 +6,7 @@ docs/sources/splunk.md."""
 import asyncio
 import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs
 
@@ -59,6 +60,7 @@ class FakeSplunk:
         self.fail_results_at: int | None = None
         self.results_calls = 0
         self.status_override: tuple[int, dict] | None = None
+        self.field_checks: list[dict] = []  # forms of mapping validation jobs
 
     def transport(self):
         return httpx.MockTransport(self.handle)
@@ -76,6 +78,9 @@ class FakeSplunk:
             self.created += 1
             sid = f"sid-{self.created}"
             self.jobs[sid] = {"polls": 0, "form": form}
+            if "argus_total" in form.get("search", ""):
+                self.field_checks.append(form)
+                self.jobs[sid]["rows"] = field_check(self.rows, form)
             return httpx.Response(201, json={"sid": sid})
         parts = path.removeprefix(JOBS + "/").split("/")
         job = self.jobs.get(parts[0])
@@ -87,6 +92,10 @@ class FakeSplunk:
         if len(parts) == 1:
             job["polls"] += 1
             done = job["polls"] >= self.polls_until_done
+            if "rows" in job:
+                content = {"dispatchState": "DONE", "isDone": True, "isFailed": False, "isFinalized": False,
+                           "resultCount": len(job["rows"]), "messages": []}
+                return httpx.Response(200, json={"entry": [{"name": "search", "content": content}]})
             content = {"dispatchState": "DONE" if done else "RUNNING", "isDone": done, "isFailed": False,
                        "isFinalized": False, "resultCount": self.result_count if self.result_count is not None
                        else len(self.rows), "messages": []} | self.content_extra
@@ -99,13 +108,30 @@ class FakeSplunk:
             if self.fail_results_at == self.results_calls:
                 raise httpx.ReadError("connection reset")
             off, cnt = int(params["offset"]), int(params["count"])
+            if "rows" in job:
+                return httpx.Response(200, json={"init_offset": off, "messages": [], "results": job["rows"]})
             avail = self.rows[: self.results_cap] if self.results_cap is not None else self.rows
             return httpx.Response(200, json={"init_offset": off, "messages": self.result_messages,
                                              "results": avail[off: off + cnt]})
         return httpx.Response(400, json={})
 
     def created_form(self):
-        return [c[2] for c in self.calls if c[0] == "POST" and c[1] == JOBS][-1]
+        """The last scoped job created (mapping validation jobs excluded)."""
+        return [c[2] for c in self.calls if c[0] == "POST" and c[1] == JOBS
+                and "argus_total" not in c[2].get("search", "")][-1]
+
+
+def field_check(rows, form):
+    """Answer of the mapping validation job `... | head N | stats count AS argus_total, count(f) AS argus_f<i>`
+    over `rows` inside the job's time range (not subject-scoped)."""
+    lo, hi = float(form["earliest_time"]), float(form["latest_time"])
+    fields = re.findall(r"count\(([^)]+)\) AS (argus_f\d+)", form["search"])
+    limit = int(re.search(r"\| head (\d+)", form["search"])[1])
+    hits = [r for r in rows if lo <= datetime.fromisoformat(r["_time"]).timestamp() < hi][:limit]
+    if not hits:
+        return [{"argus_total": "0", **{alias: "0" for _, alias in fields}}]
+    return [{"argus_total": str(len(hits)), **{alias: str(sum(1 for r in hits if r.get(f) not in (None, "")))
+                                               for f, alias in fields}}]
 
 
 def _settings(tmp_path, allow=(HOST,)):
@@ -360,3 +386,71 @@ def test_errors_and_logs_carry_no_payload(tmp_path, caplog):
     assert "PAYLOAD" not in dumped and "PAYLOAD" not in caplog.text and HOST not in dumped
     assert pages[-1].coverage[0].reason == "http_500"
     assert asyncio.run(a.health()).status is HealthStatus.unavailable
+
+
+# --- mapping validator (04D): bounded, value-free, inside the approved-template pattern -------------------------
+
+
+def _renamed_row(n, minute=0):
+    r = _row(n, minute=minute)
+    r["user_v2"] = r.pop("user")
+    return r
+
+
+class ScopedFake(FakeSplunk):
+    """Answers scoped jobs only with rows whose subject field holds a requested subject (like Splunk would)."""
+
+    def handle(self, request):
+        response = super().handle(request)
+        form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()} if request.content else {}
+        if request.method == "POST" and request.url.path == JOBS and "argus_total" not in form.get("search", ""):
+            self.jobs[response.json()["sid"]]["rows"] = [
+                r for r in self.rows if f'"{r.get("user")}"' in form["search"]]
+        return response
+
+
+def test_renamed_subject_field_fails_instead_of_zero(tmp_path):
+    fake = ScopedFake([_renamed_row(1), _renamed_row(2, minute=5)], polls_until_done=1)
+    adapter = _adapter(tmp_path, fake)
+    pages = _pages(adapter, _req())
+    assert [(c.state, c.reason) for c in pages[-1].coverage] == [(CoverageState.failed, "mapping_field_missing")]
+    assert pages[-1].warnings[0].code == "mapping_field_missing" and "user" in pages[-1].warnings[0].message
+    agg = asyncio.run(adapter.aggregate(AggregateRequest(**_req().model_dump())))
+    assert [(c.state, c.reason) for c in agg.coverage] == [(CoverageState.failed, "mapping_field_missing")]
+    check = fake.field_checks[0]
+    # the approved base search, then an adapter-generated counting pipeline: no subject values, no record values
+    assert check["search"] == (f"search ({TEMPLATE.search}) | head 10000 | stats count AS argus_total, "
+                               "count(user) AS argus_f0, count(_time) AS argus_f1")
+    assert (check["earliest_time"], check["latest_time"]) == (f"{IV.start.timestamp():.6f}",
+                                                              f"{IV.end.timestamp():.6f}")
+    assert not fake.jobs  # validation jobs are deleted
+
+
+def test_true_zero_with_present_fields_stays_examined(tmp_path):
+    fake = ScopedFake([_row(1, user="subj-b")], polls_until_done=1)
+    pages = _pages(_adapter(tmp_path, fake), _req())
+    assert pages[-1].coverage[0].state is CoverageState.examined and pages[-1].coverage[0].processed_records == 0
+    empty = ScopedFake([], polls_until_done=1)
+    assert _pages(_adapter(tmp_path, empty), _req())[-1].coverage[0].state is CoverageState.examined
+    assert len(empty.field_checks) == 1
+
+
+def test_health_reports_missing_mapped_field(tmp_path):
+    now = datetime.now(UTC)
+    row = _renamed_row(1)
+    row["_time"] = (now - timedelta(hours=1)).isoformat(timespec="milliseconds")
+    health = asyncio.run(_adapter(tmp_path, FakeSplunk([row])).health())
+    assert health.status is HealthStatus.degraded and health.reason == "mapping_field_missing: user"
+
+
+# --- declared retention (04D) ----------------------------------------------------------------------------------
+
+
+def test_declared_retention_sets_the_floor_and_undeclared_stays_unknown(tmp_path):
+    src = SourceConfig(id="src-1", kind="splunk", name="sp-1", read_only=True, secret_ref="sp-token", options=OPTS)
+    now = T0 + timedelta(days=90)
+    a = SplunkAdapter(src, MAPPING, TEMPLATE, _settings(tmp_path), retention_days=30, now=lambda: now)
+    assert a.capabilities().retention_start == now - timedelta(days=30)
+    assert SplunkAdapter(src, MAPPING, TEMPLATE, _settings(tmp_path)).capabilities().retention_start is None
+    with pytest.raises(ValueError):
+        SplunkAdapter(src, MAPPING, TEMPLATE, _settings(tmp_path), retention_days=0)

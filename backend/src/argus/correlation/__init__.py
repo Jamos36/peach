@@ -1,7 +1,8 @@
 """Historical correlation (09A): links between time-ordered observations by reliable identity and resource keys,
 and context expansion before and after an anchor (event, discovery candidate or retained finding).
 
-    result = correlate(frame, anchor, window, config, derived_from, salt=run_id, co_occurrence=False)
+    result = correlate(frame, anchor, window, config, derived_from, salt=run_key(settings, run_id),
+                       co_occurrence=False)                   # links.run_key: secret per-run digest key
     result.chains / result.counts / result.truncation          # Correlation (references and metadata only)
 
 Rules: a link needs a shared configured key (strong key such as a file hash or GUID, resource, or same resolved

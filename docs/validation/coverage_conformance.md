@@ -20,16 +20,18 @@ accepted rows as `events_observed` (a lower bound) and a `reason` when known (`b
 ## Matrix
 
 S = supported and asserted. U = documented unknown (strict xfail: the test fails today for the stated reason,
-and passes the day the gap is closed, which then forces the matrix to be updated).
+and passes the day the gap is closed, which then forces the matrix to be updated). Since the 04D follow-up there
+is no strict xfail left in `test_coverage_conformance.py`; the two remaining U cells are by design (late
+arrivals without a snapshot) and are asserted as such.
 
 | Scenario | file_export | elastic | splunk | sql | rest |
 |---|---|---|---|---|---|
-| Retention boundary: days before the source's history are `absent` (`before_retention`), never zero | U: an export's first row is not a retention boundary; the export's covered period is not declared | S: `min` aggregation of the timestamp field over the configured indices | U: needs a metadata or `tstats` search outside the approved template | S: `MIN(ts)` over the approved view | U: no retention endpoint or declared retention in the connector definition |
-| Permission gap: never zero, source listed as disconnected | S: export unreadable at staging (job fails, `PermissionError` recorded) or reading (`read_failed`, window failed) | S | S | S | S |
-| Permission gap reported as `unauthorized` | U: reported as failed | S: HTTP 401/403 | S: HTTP 401/403 | U: drivers raise a generic exception; adapter keeps the class name only (`query_failed`) | S: HTTP 401/403 (fixed in 04D: was `failed`) |
+| Retention boundary: days the source does not hold are `absent`, never zero | S: declared covered period (`covered_from` / `covered_to` in the approved definition): days reaching outside are `absent` / `outside_export_period` (a day straddling the boundary too; its rows are `events_observed`). Undeclared: unknown (days outside the export read as zero) | S: `min` aggregation of the timestamp field over the configured indices (`before_retention`) | S: declared `retention_days` in the approved definition (`before_retention`); undeclared: unknown | S: `MIN(ts)` over the approved view (`before_retention`) | S: declared `retention_days` in the connector definition (`before_retention`); undeclared: unknown |
+| Permission gap: never zero, source listed as disconnected | S | S | S | S | S |
+| Permission gap reported as `unauthorized` | S: unreadable export (staging, in-place binding, a directory on the path, or reading) binds as `UnreadableFile`; every window `unauthorized` | S: HTTP 401/403 (also on `_field_caps`) | S: HTTP 401/403 | S: SQLSTATE / driver error number (psycopg `42501`, `28000`, `28P01`; MySQL 1142/1143/1044/1045; ODBC `28000`, `42000` with SQL Server 229/230/262/300/916/4060), message never kept | S: HTTP 401/403 |
 | Late arrival in a committed window | S: snapshot marker changes, window recomputed, labeled `changed` | U by design: snapshot unknown, stale count kept, labeled `unknown` and listed in the run note | U by design: as elastic | S: marker (count, min/max key, max ts) changes, recomputed | U by design: as elastic |
-| Schema drift, record level (required mapped field missing or emptied): rejected and counted by reason, window `unknown` (`source_rejected_rows`), never zero | S: `missing_required` (per reason in `account()`) | S: `rows_rejected` notice with reasons | S: as elastic | S: NULL in a required column | S |
-| Schema drift, filter field (subject field renamed at the source): never examined zero | S: header lacks a mapped column, file rejected (`mapping_column_missing`) | U: the native query matches nothing (examined zero); no mapping validator (field caps) | U: the search matches nothing (examined zero); no mapping validator | S: query fails (`query_failed`); `check_view` and the health test report the missing column | S: the API still filters by its parameters; renamed response field makes records unmappable (rejected) |
+| Schema drift, record level (required mapped field missing or emptied): rejected and counted by reason, window `unknown` (`source_rejected_rows`), never zero | S: `missing_required`; attributed to the rejected row's UTC day when its timestamp parses (undated rejections reported to every window) | S: `rows_rejected` notice with reasons | S: as elastic | S: NULL in a required column | S |
+| Schema drift, filter field (subject field renamed at the source): never examined zero | S: header lacks a mapped column, file rejected (`mapping_column_missing`) | S: `_field_caps` validator on empty results: `mapping_field_missing`, window failed; health `degraded` | S: bounded counting validation job (approved template + `head` + `stats count(<field>)`) on empty results: `mapping_field_missing`, window failed; health `degraded` | S: query fails (`query_failed`); `check_view` and the health test report the missing column | S: the API still filters by its parameters; renamed response field makes records unmappable (rejected) |
 | Outage mid-stream: page coverage `failed` | S, cursor not resumable (staged copy gone; the run re-stages on resume) | S, resumable cursor | S, resumable cursor | S, resumable cursor | S, resumable cursor |
 | Outage mid-run: failed windows are gaps, the resume retries only them, status disconnected then connected | S | S | S | S | S |
 
@@ -40,14 +42,23 @@ How each adapter detects the scenario:
   one aggregate value, no record values. The planner calls it once per attempt as a budgeted source call; plan parts
   before it are committed as `absent` without querying the source and the run ends `partial` with
   "N periods before the source's retention floor". A failed floor call is unknown retention (nothing marked absent)
-  and a recorded contact failure. Adapters without the method may set `SourceCapabilities.retention_start`.
-  The floor is exact (not rounded to a day): the part of the floor's day before it is absent too.
-- **Permission.** HTTP adapters map 401/403 to `SourceError("unauthorized")` and `unauthorized` coverage. SQL and
-  file export cannot distinguish a denial from other failures: `failed`, never zero.
+  and a recorded contact failure. Adapters without the method set `SourceCapabilities.retention_start` from a
+  declared retention (Splunk and REST: `now - retention_days`, no source call, no budget spent).
+  The floor is exact (not rounded to a day): the part of the floor's day before it is absent too. File exports
+  answer requests reaching outside the declared covered period themselves: coverage `absent`, reason
+  `outside_export_period`, counts null (the coverage API reports the window `incomplete` with that reason;
+  reconciliation classifies it `retention`).
+- **Permission.** HTTP adapters map 401/403 to `SourceError("unauthorized")` and `unauthorized` coverage. SQL maps
+  denial codes (above) to `SqlUnavailable("unauthorized")`. File export: a permission error opening the export
+  (or a directory on its path) yields an `UnreadableFile`; staging copies nothing, every request reports
+  `unauthorized` (`FileRejected("unauthorized")` while reading), health is `unauthorized`.
 - **Late arrivals.** 04B snapshot markers (`snapshot(request)`), verified for every committed window on each attempt.
 - **Schema drift.** Record mapping (`RecordMapper`) rejects records with missing required, timestamp or subject
   fields and counts them by reason; the runner turns any rejected row into `unknown` for the window. Mapped
-  fields that matter for drift detection should be listed in `FieldMapping.required`.
+  fields that matter for drift detection should be listed in `FieldMapping.required`. Filter fields (subject,
+  timestamp, tenant): SQL and file export fail on a missing column; Elasticsearch and Splunk validate them
+  whenever a request finds no record at all (one extra call only then), so a renamed field is a failed window,
+  never an examined zero, while a true zero (fields present, or no record in the interval) stays examined.
 - **Outages.** Transport errors and timeouts become `failed` coverage or an exception; either way the window is a
   gap, not committed, and resumable.
 
@@ -81,14 +92,16 @@ Common to every connector:
    `disconnected` with a failure code and the previous `last_success_at`, the run listed under `investigations`.
    Restore and resume: only the gaps are re-queried; counts match native counts.
 3. **Permission gap.** Use a credential without read access to the index, view, search or file (site test
-   account). Expect no committed windows, `events: null`, failure code `unauthorized` (Elasticsearch, Splunk,
-   REST) or `query_failed` / `read_failed` / `PermissionError` (SQL, file export).
+   account). Expect no committed windows, `events: null`, failure code `unauthorized` for every connector
+   (SQL: record the driver's SQLSTATE / error number natively if it is not; file export: chmod the designated
+   export so the service account cannot read it).
 4. **Late arrival.** Re-run an already committed day after the source has ingested late records for it (or
    choose a day still receiving data). SQL and file export: the day is recomputed and labeled changed; others:
    labeled snapshot unknown in the run note. Compare the final count with the native count.
 5. **Schema drift.** On a test view/index/export with a required mapped field removed or renamed in some
    records: expect `source_rejected` > 0 and the day `incomplete` with `events: null`. For a renamed subject
-   field, SQL must fail the health test (`degraded`, missing column) and the run (`query_failed`).
+   field, SQL must fail the health test (`degraded`, missing column) and the run (`query_failed`);
+   Elasticsearch and Splunk must report `mapping_field_missing` (health `degraded`, windows failed).
 
 Per connector:
 
@@ -96,22 +109,26 @@ Per connector:
   the run note; days before it must be `incomplete` / `before_retention`. Run `check_view` (connection test)
   after any view change before re-approving the mapping.
 - **Elasticsearch / OpenSearch.** Compare the oldest retained index (ILM / ISM policy) and a native `min`
-  aggregation with the run's floor. Because a renamed subject field is read as zero, compare the mapping with
-  `GET <index>/_field_caps?fields=<subject>,<timestamp>` before each approval and after index template changes.
-- **Splunk.** Retention is unknown to ARGUS: record the index's `frozenTimePeriodInSecs` and earliest event
-  (`| metadata`, run natively by the site) and do not request days before it, or treat them as unverified.
-  Check the subject and timestamp fields with a native `fieldsummary` before approving the mapping.
-- **REST.** Record the API's documented retention and earliest available date; do not request earlier days or
-  treat them as unverified. Confirm a 401/403 answer for a revoked credential.
-- **File export.** Confirm that the designated export covers the full requested interval (export job
-  parameters); days outside it read as zero today. Confirm the header contains every mapped column.
+  aggregation with the run's floor. Compare the adapter's `mapping_field_missing` result with
+  `GET <index>/_field_caps?fields=<subject>,<timestamp>&include_unmapped=true` on a test index with a renamed
+  subject field; confirm the OpenSearch version accepts `index_filter` on `_field_caps`.
+- **Splunk.** Declare `retention_days` from the index's `frozenTimePeriodInSecs`; compare the run's floor with the
+  earliest event (`| metadata`, run natively by the site). Without it retention is unknown: do not request older
+  days or treat them as unverified. Compare `mapping_field_missing` with a native `fieldsummary` on a test
+  sourcetype with a renamed subject field, and confirm `field_check_rows` suits the index volume.
+- **REST.** Declare `retention_days` from the API's documented retention; compare with the earliest available
+  date. Without it, do not request earlier days or treat them as unverified. Confirm a 401/403 answer for a
+  revoked credential.
+- **File export.** Declare `covered_from` / `covered_to` from the export job's parameters; days outside read as
+  `absent` (`outside_export_period`). Without them, days outside the export read as zero. Confirm the header
+  contains every mapped column.
 
 Record per connector and step: date, source id, run id, pass/fail, the compared counts and codes, and any
 explicit exception, in the internal validation record (`internal_validation_checklist.md`).
 
 ## Follow-ups (owners)
 
-- Data (Tributary): mapping validators for Elasticsearch (field caps) and Splunk (fieldsummary) so a renamed
-  filter field fails the health test; a declared covered period for file exports; SQLSTATE-based
-  `unauthorized` for SQL dialects (`42501`, MySQL 1142/1143, MSSQL 229/230).
+- Data (Tributary): closed in the 04D follow-up (mapping validators for Elasticsearch and Splunk, declared
+  covered period for file exports, declared retention for Splunk and REST, SQLSTATE-based and file-permission
+  `unauthorized`). Open: none locally; every cell above still needs the site procedure.
 - Core (Keel): pass `source_status` into the jobs list if analysts need it outside the coverage view.

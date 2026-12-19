@@ -62,6 +62,28 @@ describe("rule approver actions", () => {
     await waitFor(() => expect(bodyOf(fn, "POST /rules/rul-1/revisions/2/approve")).toEqual({ level: "shadow", revision_hash: hash("2") }));
   });
 
+  it("keeps the approval confirmation after the revisions reload (browser e2e finding)", async () => {
+    let approved = false;
+    stub(APPROVER, [], {
+      "GET /rules/rul-1": () => ({ body: [rev(1, approved ? { state: "approved_for_shadow", approvals: [live(1, "shadow")] } : { state: "proposed" })] }),
+      "POST /rules/rul-1/revisions/1/approve": () => { approved = true; return { body: rev(1, { state: "approved_for_shadow" }) }; },
+    });
+    renderAt("/rules/rul-1");
+    await userEvent.click(within(await section()).getByRole("button", { name: "Approve revision 1 for shadow" }));
+    await screen.findByRole("heading", { name: "Limited rollout of revision 1" }); // reloaded: the shadow form is gone
+    expect(screen.getByText("Revision 1 approved for shadow evaluation.")).toBeTruthy();
+  });
+
+  it("names revision authors and approvers instead of account ids (browser e2e finding)", async () => {
+    stub(APPROVER, [rev(1, { state: "approved_for_shadow", approvals: [live(1, "shadow")] })],
+         { "/users/names?id=user-1&id=user-9": { body: { names: { "user-1": "analyst-1", "user-9": "approver-1" } } } });
+    renderAt("/rules/rul-1");
+    const history = within(await screen.findByRole("region", { name: "Revision history" }));
+    expect(await history.findByText("analyst-1")).toBeTruthy();
+    expect(history.getByText(/Shadow by approver-1/)).toBeTruthy();
+    expect(history.queryByText(/user-9/)).toBeNull();
+  });
+
   it("shows the server's refusal code", async () => {
     stub(APPROVER, [rev(2, { state: "proposed" })], {
       "POST /rules/rul-1/revisions/2/approve": { status: 403, body: { code: "self_approval", message: "the author cannot approve" } } });
@@ -85,14 +107,26 @@ describe("rule approver actions", () => {
   });
 
   it("approves a shadow-approved revision for limited rollout with the required evidence", async () => {
-    const fn = stub(APPROVER, [rev(2, { state: "approved_for_shadow" })],
-                    { "POST /rules/rul-1/revisions/2/rollout-approval": { status: 201, body: {} } });
+    const forecast = { state: "available", examined_days: 4, min_days: 4, mean_per_day: 0.5, median_per_day: 0.5, p95_per_day: 1, max_per_day: 2 };
+    const summary = { created_at: "2026-01-02T00:00:00Z", expires_at: null, requested_by: "analyst-1", revision_hash: hash("2"),
+                      current: true, runs: 1, examined_days: 4, matches: 3, would_alert: 2, forecast };
+    const fn = stub(APPROVER, [rev(2, { state: "approved_for_shadow" })], {
+      "POST /rules/rul-1/revisions/2/rollout-approval": { status: 201, body: {} },
+      // browser e2e finding: the approver picks a replay from the list instead of typing an id it cannot see
+      "/rules/rul-1/revisions/2/replays": { body: [
+        { ...summary, replay_id: "rpl-2", forecast: { ...forecast, state: "insufficient_coverage", max_per_day: null } },
+        { ...summary, replay_id: "rpl-1" }] },
+    });
     renderAt("/rules/rul-1");
     const form = within(await section()).getByRole("form", { name: "Approve revision 2 for limited rollout" });
     const submit = within(form).getByRole("button", { name: "Approve for limited rollout" }) as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
     expect((within(form).getByLabelText("Reviewed hash") as HTMLInputElement).value).toBe(hash("2"));
-    await userEvent.type(within(form).getByLabelText("Replay id"), "rpl-1");
+    const picks = within(within(form).getByRole("group", { name: "Replay evidence" }));
+    expect((await picks.findByRole("radio", { name: /no forecast/ }) as HTMLInputElement).disabled).toBe(true);
+    const good = picks.getByRole("radio", { name: /busiest day 2/ });
+    expect(good.closest("label")!.textContent).toMatch(/analyst-1.*1 run, 4 examined days, 3 matches, 2 would-be alerts/);
+    await userEvent.click(good);
     await userEvent.type(within(form).getByLabelText(/Case ids/), "case-1, case-2");
     await userEvent.type(within(form).getByLabelText(/Maximum alerts per day/), "4");
     await userEvent.type(within(form).getByLabelText(/Evaluation reference/), "ivr-1");

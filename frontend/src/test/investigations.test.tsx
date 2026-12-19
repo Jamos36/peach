@@ -3,7 +3,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { EstimateView, EventPage, Scope } from "../api/client";
 import { EventsTable } from "../pages/Investigation";
 import { emptyForm, toDraft, utcInterval, validate, type FormValues } from "../pages/investigationForm";
@@ -178,6 +178,34 @@ describe("new investigation", () => {
     expect(screen.getByText(/selection changed since the last estimate/)).toBeTruthy();
   });
 
+  it("keeps the scope request confirmation visible while the case's scopes reload (browser e2e finding)", async () => {
+    let requested: unknown = null;
+    const inner = stubForm({
+      "/cases/case-1/scopes": { body: [] },
+      "POST /cases/case-1/scopes": (init) => { requested = JSON.parse(String(init?.body)); return { status: 201, body: { ...SCOPE, status: "pending" } }; },
+    });
+    let lists = 0; // the reload after the request answers with network latency, as in a browser
+    vi.stubGlobal("fetch", async (u: RequestInfo | URL, init?: RequestInit) => {
+      if (String(u).endsWith("/cases/case-1/scopes") && (init?.method ?? "GET") === "GET" && ++lists > 1) await new Promise((r) => setTimeout(r, 30));
+      return inner(u, init);
+    });
+    renderAt("/investigations/new");
+    const user = userEvent.setup();
+    await within(await screen.findByLabelText("Case")).findByRole("option", { name: "case-title-1" });
+    await user.selectOptions(screen.getByLabelText("Case"), "case-1");
+    await user.type(await screen.findByLabelText("Subject IDs"), "subj-a subj-b");
+    await user.click(screen.getByRole("checkbox", { name: /src-1/ }));
+    await user.type(screen.getByLabelText("First day (UTC)", { selector: "#sr-from" }), "2026-01-01");
+    await user.type(screen.getByLabelText("Last day (UTC, included)", { selector: "#sr-to" }), "2026-01-03");
+    await user.type(screen.getByLabelText("Valid through (UTC day)"), "2027-01-01");
+    await user.type(screen.getByLabelText("Purpose"), "purpose-a");
+    await user.click(screen.getByRole("button", { name: "Request scope" }));
+    expect(await screen.findByText(/Requested\. It appears as pending/)).toBeTruthy();
+    expect(requested).toMatchObject({ subject_ids: ["subj-a", "subj-b"], source_ids: ["src-1"], purpose: "purpose-a" });
+    await new Promise((r) => setTimeout(r, 80)); // the scopes reload has settled
+    expect(screen.getByText(/Requested\. It appears as pending/)).toBeTruthy();
+  });
+
   it("shows a scope refusal as code and message", async () => {
     stubForm({ "POST /investigations/estimate": { status: 403, body: { code: "subject_out_of_scope", message: "request is outside the approved scope", detail: { scope_check: "subject_out_of_scope" } } } });
     renderAt("/investigations/new");
@@ -227,7 +255,8 @@ describe("event explorer", () => {
       "/modules": { body: modulesResponse([core, srcMod]) },
       "/investigations/job-1": { body: run },
       "/investigations/job-1/progress": { body: { job_id: "job-1", state: "partial", test: true, windows_committed: 1, windows_total: 2,
-                                                  usage: { rows: 3 }, error_code: null, cancel_requested: false, reason: null } },
+                                                  usage: { rows: 3, source0_queries: 2, source0_transfer_bytes: 512 }, error_code: null, cancel_requested: false,
+                                                  reason: "1 of 2 windows committed" } }, // the server's reason repeats the count: shown once
       "/investigations/job-1/coverage": { body: { job_id: "job-1", state: "available", windows: [
         { source_id: "src-1", start: "2026-01-01T00:00:00Z", end: "2026-01-02T00:00:00Z", state: "examined", committed_at: "2026-01-05T00:00:00Z",
           events: 3, invalid_rows: 0, source_rejected: 0, subjects_incomplete: 0, truncated: false },
@@ -237,7 +266,9 @@ describe("event explorer", () => {
       "/investigations/job-1/events?limit=50": { body: { ...PAGE, state: "expired", reason: "scope_expired", events: [] } },
     });
     renderAt("/investigations/job-1");
-    expect(await screen.findByText("1 of 2 windows committed")).toBeTruthy();
+    // measured progress loaded; per-source spend is named by the source, not by its plan index
+    expect(await screen.findByText("(rows: 3, src-1 queries: 2, src-1 transfer bytes: 512)")).toBeTruthy();
+    expect(screen.getAllByText(/1 of 2 windows committed/)).toHaveLength(1);
     expect(screen.getByRole("tab", { name: "Timeline" }).getAttribute("aria-selected")).toBe("true"); // run has data
     await userEvent.click(screen.getByRole("tab", { name: "Coverage by day" }));
     const table = await screen.findByRole("table", { name: "Coverage by UTC day" });

@@ -168,17 +168,18 @@ def remove(conn: sqlite3.Connection, case_id: str, actor: str, user_id: str) -> 
 
 
 def set_owner(conn: sqlite3.Connection, case_id: str, actor: str, user_id: str, *, by_admin: bool = False) -> None:
-    """Owner transfers ownership to a member with cases.write; an admin assigns any analyst (who becomes a member).
-    The previous owner stays a member until the new owner removes them."""
+    """Owner transfers ownership to a member with cases.write; an admin reassigns a case to an analyst who is
+    already a member (Sentinel L1: an admin cannot give case content to an account of their choosing). The
+    previous owner stays a member until the new owner removes them."""
     row = _row(conn, case_id)
     if not by_admin:
         _require_owner(row, actor)
-        if not is_member(conn, case_id, user_id):
-            raise CaseRefused(409, "not_a_member", "the new owner must already be a member")
     if conn.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone() is None:
         raise CaseRefused(404, "user_not_found", "no such user")
     if "cases.write" not in permissions(conn, user_id):
         raise CaseRefused(422, "not_eligible", "the owner must be an analyst")
+    if not is_member(conn, case_id, user_id):
+        raise CaseRefused(409, "not_a_member", "the new owner must already be a member")
     if user_id == row["owner_id"]:
         return
     conn.execute("UPDATE cases SET owner_id = ? WHERE id = ?", (user_id, case_id))

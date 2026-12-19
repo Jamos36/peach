@@ -405,3 +405,16 @@ def test_launch_from_normalized_event():
     p = parse_launch(lr, CFG)
     assert p.family is ShellFamily.cmd and Truncation.source_flag in p.truncation
     assert launch_from_event(ev.model_copy(update={"process": None})) is None
+
+
+@pytest.mark.parametrize("ch", ["\u200b", "\u2060", "\u00ad", "\ufeff"])
+@pytest.mark.parametrize(("cmd", "image"), [
+    ("tool.exe --pass{ch}word {pw} x", "tool.exe"),
+    ("mysql -u svc -p{ch}{pw} db", "/usr/bin/mysql"),
+    ("powershell -c \"ConvertTo-Secure{ch}String '{pw}'\"", "powershell.exe"),
+])
+def test_invisible_characters_cannot_hide_a_secret(ch, cmd, image):
+    """M3: format characters (zero-width, soft hyphen, BOM) are stripped before secrets are looked for."""
+    p = launch(cmd.format(ch=ch, pw=PW), image=image)
+    dumped = p.model_dump_json()
+    assert PW not in dumped and MARK in dumped and ch not in p.command_line

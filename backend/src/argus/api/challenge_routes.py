@@ -33,9 +33,9 @@ from argus.discovery import challenge as ch
 from argus.discovery import findings as store
 from argus.discovery.background import TRANSIENT, error_state
 from argus.discovery.candidates import ChallengeConfig
-from argus.inference.errors import InferenceError
+from argus.inference.errors import InferenceError, ModelRouteUnavailable
 from argus.inference.scheduler import CallContext
-from argus.inference.scoped import ChallengeDraft, challenge, load_window_counts, open_scope
+from argus.inference.scoped import CHALLENGE_TASK, ChallengeDraft, challenge, load_window_counts, open_scope
 from argus.jobs.binding import SourceUnavailable
 
 from . import discovery_routes as dr
@@ -78,7 +78,7 @@ class RejectRequest(Contract):
 
 class ModelAvailability(Contract):
     available: bool
-    reason: str | None  # config_unset | module_unavailable | challenge_unset
+    reason: str | None  # config_unset | module_unavailable | challenge_unset | route_not_configured | route_ambiguous
 
 
 class DeepenBound(Contract):
@@ -295,11 +295,12 @@ def deepen_finding(fid: str, body: DeepenRequest, request: Request, conn: Conn, 
     if max(body.before, body.after) > cfg.deepen_max_days:
         raise ApiError(422, "deepen_out_of_bound", "the requested extension exceeds the configured bound",
                        {"max_days": cfg.deepen_max_days})
-    if ch.count(conn, fid, "deepen") >= cfg.deepen_max_requests:
-        raise ApiError(409, "deepen_limit_reached", "no deeper-context requests remain for this finding",
-                       {"max_requests": cfg.deepen_max_requests})
     _, plan = _plan(conn, f)
     interval, clipped = ch.challenge_interval(f.finding.period, plan.interval, body.before, body.after)
+    if not ch.reserve_deepen(conn, fid, cfg.deepen_max_requests):
+        raise ApiError(409, "deepen_limit_reached", "no deeper-context requests remain for this finding",
+                       {"max_requests": cfg.deepen_max_requests})
+    conn.commit()  # the slot is taken before the model call; a concurrent request sees it (spent on any outcome)
     return _run(conn, request, who, f, kind="deepen", interval=interval, reason=body.reason,
                 request_id=inference_request_id, requested=(body.before, body.after), clipped=clipped)
 
@@ -309,9 +310,15 @@ def finding_challenges(fid: str, request: Request, conn: Conn, who: Reader) -> C
     f = _current(conn, request, who, fid, None, "read")
     cfg = _config(request)
     deepen = None if cfg is None else DeepenBound(
-        max_days=cfg.deepen_max_days, remaining=max(cfg.deepen_max_requests - ch.count(conn, fid, "deepen"), 0))
+        max_days=cfg.deepen_max_days, remaining=max(cfg.deepen_max_requests - ch.deepen_used(conn, fid), 0))
+    model = _availability(request, cfg)
+    if model.available:  # say up front when no provider serves the challenge task (nothing is contacted here)
+        try:
+            dr._inference(request, conn).routes(CHALLENGE_TASK)
+        except ModelRouteUnavailable as e:
+            model = ModelAvailability(available=False, reason=e.code)
     return ChallengesView(finding_id=fid, latest_version=f.latest_version, consequential=consequential(conn, f, cfg),
-                          model=_availability(request, cfg), deepen=deepen, records=tuple(ch.records(conn, fid)))
+                          model=model, deepen=deepen, records=tuple(ch.records(conn, fid)))
 
 
 @router.post("/findings/{fid}/claims/{idx}/decision", status_code=201)

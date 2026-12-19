@@ -96,7 +96,7 @@ class SharedKey(Contract):
     rule: str
     label: str
     strength: Strength
-    key_digest: str  # salted per run; the key value itself is never repeated
+    key_digest: str  # keyed per run (links.run_key); the key value itself is never repeated
 
 
 class CompetingExplanation(Contract):

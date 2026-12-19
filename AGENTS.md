@@ -81,4 +81,4 @@ At each handoff record in `docs/handoffs/<date>-<n>.md`: last reviewed commit, t
 
 ## Next owner
 
-See the latest file in `docs/handoffs/` (currently `2026-12-18-2.md`) and run `python next.py`. Release status: `docs/validation/release_acceptance.md`.
+See the latest file in `docs/handoffs/` (currently `2026-12-19-1.md`, which builds on `2026-12-18-2.md`) and run `python next.py`. Release status: `docs/validation/release_acceptance.md`.

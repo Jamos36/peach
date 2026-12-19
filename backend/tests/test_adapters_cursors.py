@@ -59,3 +59,22 @@ def test_cursor_from_another_key_or_scope_is_rejected(tmp_path):
     for junk in ("", ".", "a.b", "!!!.!!!"):
         with pytest.raises(CursorInvalid):
             decode_cursor(s, _req(), junk)
+
+
+def test_cursor_mac_is_domain_separated_and_unprefixed_cursors_are_invalid(tmp_path):
+    import hashlib
+    import hmac
+
+    from argus.adapters.common import CURSOR_DOMAIN, cursor_key
+
+    s = Settings(state_dir=tmp_path / "state")
+    c = encode_cursor(s, _req(), {"n": 5})
+    payload, _, mac = c.partition(".")
+    key = cursor_key(s)
+    assert CURSOR_DOMAIN == b"argus.cursor.v1\0"
+    assert mac == _b64(hmac.new(key, CURSOR_DOMAIN + payload.encode(), hashlib.sha256).digest())
+    legacy = f"{payload}.{_b64(hmac.new(key, payload.encode(), hashlib.sha256).digest())}"  # pre-L6 cursor
+    with pytest.raises(CursorInvalid):
+        decode_cursor(s, _req(), legacy)
+    with pytest.raises(CursorInvalid):
+        decode_cursor(s, _req(), payload)  # unsigned

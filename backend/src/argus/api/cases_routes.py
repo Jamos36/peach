@@ -413,9 +413,30 @@ def authorize_preservation(request_id: str, body: Decision, request: Request, co
     (expired, unavailable, outside scope) the request is recorded as failed and nothing is retained."""
     action = "evidence.preserve"
     req = _decidable(conn, who, request_id, action)
+    try:  # claim before the source read: a concurrent refusal, withdrawal or authorization now finds it taken
+        claim = pv.claim(conn, request_id, who.user_id)
+    except pv.PreservationRefused as e:
+        raise _refused(conn, who, action, "preservation", request_id, e) from None
+    conn.commit()  # visible to the others, and the write lock is not held across the source read
+    try:
+        return _authorize_claimed(request, conn, who, req, body, claim)
+    except pv.PreservationRefused as e:  # the claim was taken over after CLAIM_TIMEOUT: nothing of ours is kept
+        conn.rollback()  # drop any excerpt written under the lost claim before the refusal is audited
+        raise _refused(conn, who, action, "preservation", request_id, e) from None
+    except Exception:
+        conn.rollback()
+        pv.decide(conn, request_id, who.user_id, "failed", note=body.note, failure_code="internal_error", claim=claim)
+        audit(conn, who.user_id, action, "preservation", request_id, "internal_error")
+        conn.commit()
+        raise
+
+
+def _authorize_claimed(request: Request, conn: sqlite3.Connection, who: Principal, req: pv.RequestView,
+                       body: Decision, claim: str) -> pv.RequestView:
+    action, request_id = "evidence.preserve", req.request_id
 
     def fail(code: str) -> pv.RequestView:
-        out = pv.decide(conn, request_id, who.user_id, "failed", note=body.note, failure_code=code)
+        out = pv.decide(conn, request_id, who.user_id, "failed", note=body.note, failure_code=code, claim=claim)
         audit(conn, who.user_id, action, "preservation", request_id, code)
         return out
 
@@ -435,7 +456,7 @@ def authorize_preservation(request_id: str, body: Decision, request: Request, co
                           retention_days=plan.retention.retained_evidence_days)
     except pv.PreservationRefused as e:
         return fail(e.code)
-    out = pv.decide(conn, request_id, who.user_id, "preserved", note=body.note, evidence_id=eid)
+    out = pv.decide(conn, request_id, who.user_id, "preserved", note=body.note, evidence_id=eid, claim=claim)
     audit(conn, who.user_id, action, "evidence", eid, "preserved")
     return out
 
@@ -443,8 +464,12 @@ def authorize_preservation(request_id: str, body: Decision, request: Request, co
 @router.post("/preservation-requests/{request_id}/refuse")
 def refuse_preservation(request_id: str, body: Refusal, conn: Conn, who: Authorizer) -> pv.RequestView:
     _decidable(conn, who, request_id, "evidence.preserve.refuse")
+    try:
+        out = pv.decide(conn, request_id, who.user_id, "refused", note=body.note)
+    except pv.PreservationRefused as e:
+        raise _refused(conn, who, "evidence.preserve.refuse", "preservation", request_id, e) from None
     audit(conn, who.user_id, "evidence.preserve.refuse", "preservation", request_id, "refused")
-    return pv.decide(conn, request_id, who.user_id, "refused", note=body.note)
+    return out
 
 
 @router.post("/preservation-requests/{request_id}/withdraw")

@@ -4,7 +4,9 @@ Memory accounting is `DataFrame.estimated_size()` of buffered frames (Arrow buff
 is never added if it would take the buffer over the limit: the buffer is spilled first, so the in-memory frame
 bytes stay within `memory_bytes`. A single batch larger than the limit pauses the job (`memory_limit`; lower the
 batch rows). DuckDB runs with `memory_limit` set to the same bytes, one thread and its temp directory inside the
-spill directory, capped (`max_temp_directory_size`) at the job's remaining scratch quota when one is given; if it
+spill directory, capped (`max_temp_directory_size`) at the scratch the job may still use: with `headroom`
+(JobContext.scratch_headroom) the smaller of its remaining per-job quota and what is left of the total scratch quota
+across all jobs, else the job's remaining scratch quota when one is given; if it
 cannot aggregate within the memory limit the job pauses (`memory_limit`), past the temp cap it stops with
 ScratchQuotaExceeded. Every spill write is
 followed by the worker's scratch quota check (ScratchQuotaExceeded pauses the job).
@@ -31,10 +33,11 @@ ACTION_COUNTS = {"subject_ref": pl.String(), "action": pl.String(), "events": pl
 
 class WindowBuffer:
     def __init__(self, spill_dir: Path, memory_bytes: int, check_scratch: Callable[[], object],
-                 quota_bytes: int | None = None):
-        """`check_scratch` returns the job's measured scratch bytes; `quota_bytes` is the per-job scratch quota."""
+                 quota_bytes: int | None = None, headroom: Callable[[], tuple[int, int, str]] | None = None):
+        """`check_scratch` returns the job's measured scratch bytes; `quota_bytes` is the per-job scratch quota;
+        `headroom` returns (bytes left, binding quota, scope) across the job and total quotas and takes precedence."""
         self.spill_dir, self.memory_bytes, self.check_scratch = spill_dir, memory_bytes, check_scratch
-        self.quota_bytes = quota_bytes
+        self.quota_bytes, self.headroom = quota_bytes, headroom
         self.frames: list[pl.DataFrame] = []
         self.buffered = 0
         self.parts: list[Path] = []
@@ -78,12 +81,17 @@ class WindowBuffer:
 
     def _duckdb(self) -> tuple[pl.DataFrame, pl.DataFrame]:
         self.spill()
-        # DuckDB's temp files must fit in what is left of the job's scratch quota, not only be measured afterwards.
-        remaining = None if self.quota_bytes is None else max(0, self.quota_bytes - int(self.check_scratch() or 0))
+        # DuckDB's temp files must fit in what is left of the scratch quotas, not only be measured afterwards.
+        if self.headroom is not None:
+            remaining, limit, scope = self.headroom()
+        else:
+            remaining = None if self.quota_bytes is None else max(0, self.quota_bytes - int(self.check_scratch() or 0))
+            limit, scope = self.quota_bytes, "job"
         with perf.measure("spill.aggregate"):  # 19A: DuckDB aggregation over the spilled parts
-            return self._duckdb_aggregate(remaining)
+            return self._duckdb_aggregate(remaining, limit, scope)
 
-    def _duckdb_aggregate(self, remaining: int | None) -> tuple[pl.DataFrame, pl.DataFrame]:
+    def _duckdb_aggregate(self, remaining: int | None, limit: int | None = None,
+                          scope: str = "job") -> tuple[pl.DataFrame, pl.DataFrame]:
         db = self.spill_dir / "spill.duckdb"
         con = duckdb.connect(str(db))
         try:
@@ -98,8 +106,8 @@ class WindowBuffer:
             actions = con.execute("SELECT subject_ref, action, count(*) FROM read_parquet(?) GROUP BY 1, 2",
                                   parts).fetchall()
         except duckdb.OutOfMemoryException as e:
-            if "max_temp_directory_size" in str(e) and self.quota_bytes is not None:
-                raise ScratchQuotaExceeded(self.quota_bytes, self.quota_bytes, "job") from e
+            if "max_temp_directory_size" in str(e) and limit is not None:
+                raise ScratchQuotaExceeded(limit, limit, scope) from e
             raise JobPaused("memory_limit") from e
         finally:
             con.close()

@@ -680,6 +680,9 @@ export const api = {
 
   // Account administration (21B, admin.users)
   users: (signal?: AbortSignal) => get<Account[]>("/admin/users", signal),
+  /** Usernames for account ids (rule authors and approvers, scope requesters). Names only. */
+  userNames: (ids: string[], signal?: AbortSignal) =>
+    get<{ names: Record<string, string> }>(`/users/names?${ids.map((i) => `id=${encodeURIComponent(i)}`).join("&")}`, signal),
   createUser: (username: string, password: string, roles: Role[]) =>
     request<User>("POST", "/admin/users", { body: { username, password, roles } }),
   setUserRoles: (userId: string, roles: Role[]) =>

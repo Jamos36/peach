@@ -135,3 +135,24 @@ def test_in_process_worker_runs_with_app_lifespan(tmp_path, monkeypatch):
     assert job(app.state.db, job_id)["state"] == "complete"
     with app.state.db.transaction() as conn:
         assert conn.execute("SELECT instance_id FROM worker_lease").fetchone()[0] is None
+
+
+def test_scratch_headroom_is_the_smaller_of_job_and_total_left(tmp_path):
+    s = settings(tmp_path, scratch_quota_bytes=100, scratch_total_bytes=150)
+    db = make_db(s)
+    queued_job(db)
+    other = s.scratch_dir / "unrelated"
+    other.mkdir(parents=True)
+    seen = []
+
+    def run(ctx):
+        (ctx.scratch_dir / "a.tmp").write_bytes(b"x" * 20)
+        seen.append(ctx.scratch_headroom())  # job: 80 left; total: 150 - 20 = 130 left
+        (other / "f").write_bytes(b"x" * 100)
+        seen.append(ctx.scratch_headroom())  # total: 150 - 120 = 30 left, binds before the job quota
+        return Outcome.complete()
+
+    w = Worker(s, db, runners={KIND: Runner(run=run, needs_scratch=True)}, clock=Clock())
+    w.startup()
+    w.run_once()
+    assert seen == [(80, 100, "job"), (30, 150, "total")]

@@ -13,6 +13,7 @@ import { CountChart } from "../../components/CountChart";
 import { RuleApproverActions, WorkflowApproval } from "./ApproverActions";
 import { DataTable, type Column } from "../../components/DataTable";
 import { Result, useLoad } from "../../components/Load";
+import { useUserNames } from "../../components/UserName";
 import { Chip, ErrorText, Page, formatTime } from "../../components/ui";
 import { ConditionEditor, FieldIssues, invalidProps } from "./ConditionEditor";
 import {
@@ -190,7 +191,6 @@ function RuleWorkspace({ catalog, revisions, onSaved }: { catalog: Catalog; revi
   const [error, setError] = useState<unknown>(null);
   const suggested = latest?.origin === "model_proposal";
   const canWrite = useCan("rules.write"); // 21B: approvers review revisions; analysts edit, propose and replay
-  const [replayIds, setReplayIds] = useState<string[]>([]);
   const edit = (d: DraftRule) => {
     setDraft(d);
     setIssues(null);
@@ -298,8 +298,8 @@ function RuleWorkspace({ catalog, revisions, onSaved }: { catalog: Catalog; revi
         </div>
       </section>
       {revisions.length > 0 && <History revisions={revisions} />}
-      {latest && <RuleApproverActions revisions={revisions} replayIds={replayIds} onChanged={onSaved} />}
-      {latest && canWrite && <ReplayPanel revisions={revisions} onReplayed={(id) => setReplayIds((xs) => (xs.includes(id) ? xs : [...xs, id]))} />}
+      {latest && <RuleApproverActions revisions={revisions} onChanged={onSaved} />}
+      {latest && canWrite && <ReplayPanel revisions={revisions} />}
     </div>
   );
 }
@@ -338,19 +338,20 @@ function JudgmentFields({ draft, edit, catalog, issues }: { draft: DraftRule; ed
 const issuesAtPrefix = (issues: Issue[], path: string) => issues.filter((i) => i.path === path);
 
 function History({ revisions }: { revisions: Revision[] }) {
+  const name = useUserNames(revisions.flatMap((r) => [r.author, ...r.approvals.map((a) => a.approver)]));
   const cols: Column<Revision>[] = [
     { key: "rev", header: "Revision", value: (r) => r.revision, numeric: true },
     { key: "state", header: "State", value: (r) => r.state, render: (r) => <StateChip state={r.state} /> },
     { key: "origin", header: "Origin", value: (r) => r.origin, render: (r) => (r.origin === "model_proposal" ? "Model suggestion" : "Analyst") },
     { key: "hash", header: "Hash", value: (r) => r.content_hash, render: (r) => <Hash value={r.content_hash} /> },
-    { key: "author", header: "Author", value: (r) => r.author },
+    { key: "author", header: "Author", value: (r) => name(r.author) },
     { key: "created", header: "Saved", value: (r) => r.created_at, render: (r) => formatTime(r.created_at) },
     { key: "approvals", header: "Approvals", value: (r) => r.approvals.length,
       render: (r) => r.approvals.length === 0 ? <span className="muted">None</span> : (
         <ul className="plain">
           {r.approvals.map((a) => (
             <li key={a.approval_id}>
-              {a.level === "shadow" ? "Shadow" : "Limited rollout"} by {a.approver}, <Hash value={a.revision_hash} />
+              {a.level === "shadow" ? "Shadow" : "Limited rollout"} by {name(a.approver)}, <Hash value={a.revision_hash} />
               {a.revoked_at ? <> · revoked ({a.revoked_reason ?? "unknown"})</> : <> · live</>}
             </li>
           ))}
@@ -370,7 +371,7 @@ function History({ revisions }: { revisions: Revision[] }) {
 
 const REPLAYABLE = new Set(["complete", "partial"]);
 
-function ReplayPanel({ revisions, onReplayed }: { revisions: Revision[]; onReplayed?: (replayId: string) => void }) {
+function ReplayPanel({ revisions }: { revisions: Revision[] }) {
   const ids = { rev: useId(), days: useId(), runs: useId() };
   const [runs, retryRuns] = useLoad(api.investigations);
   const [revision, setRevision] = useState(revisions.at(-1)!.revision);
@@ -391,7 +392,6 @@ function ReplayPanel({ revisions, onReplayed }: { revisions: Revision[]; onRepla
     rules.replay(ruleId, revision, chosen, days)
       .then(async (r) => {
         setJobs(r.result.jobs);
-        onReplayed?.(r.replay_id);
         setMetrics(await rules.metrics(ruleId, revision, r.replay_id));
       })
       .catch(setError)
@@ -531,6 +531,7 @@ function WorkflowWorkspace({ catalog, rules: ruleList, revisions, onSaved }: {
   const navigate = useNavigate();
   const latest = revisions.at(-1);
   const [draft, setDraft] = useState<WorkflowDefinition>(() => latest?.definition ?? emptyWorkflow());
+  const name = useUserNames(revisions.flatMap((r) => [r.author, ...r.approvals.map((a) => a.approver)]));
   const [issues, setIssues] = useState<Issue[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -560,13 +561,13 @@ function WorkflowWorkspace({ catalog, rules: ruleList, revisions, onSaved }: {
     { key: "rev", header: "Revision", value: (r) => r.revision, numeric: true },
     { key: "state", header: "State", value: (r) => r.state, render: (r) => <StateChip state={r.state} /> },
     { key: "hash", header: "Hash", value: (r) => r.content_hash, render: (r) => <Hash value={r.content_hash} /> },
-    { key: "author", header: "Author", value: (r) => r.author },
+    { key: "author", header: "Author", value: (r) => name(r.author) },
     { key: "created", header: "Saved", value: (r) => r.created_at, render: (r) => formatTime(r.created_at) },
     { key: "approvals", header: "Approvals", value: (r) => r.approvals.length,
       render: (r) => r.approvals.length === 0 ? <span className="muted">None</span> : (
         <ul className="plain">
           {r.approvals.map((a) => (
-            <li key={a.approval_id}>By {a.approver}, <Hash value={a.revision_hash} />{a.revoked_at ? <> · revoked ({a.revoked_reason ?? "unknown"})</> : <> · live</>}</li>
+            <li key={a.approval_id}>By {name(a.approver)}, <Hash value={a.revision_hash} />{a.revoked_at ? <> · revoked ({a.revoked_reason ?? "unknown"})</> : <> · live</>}</li>
           ))}
         </ul>
       ) },

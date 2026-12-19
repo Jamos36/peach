@@ -113,7 +113,12 @@ function NewAccount({ onCreated }: { onCreated: () => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [roles, setRoles] = useState<Role[]>([]);
-  const act = useAction(onCreated);
+  // Cleared after a creation so the next account never inherits the previous one's username or roles.
+  const act = useAction(() => {
+    setUsername("");
+    setRoles([]);
+    onCreated();
+  });
   return (
     <form className="panel form" onSubmit={(e: FormEvent) => {
       e.preventDefault();

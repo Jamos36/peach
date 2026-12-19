@@ -537,3 +537,80 @@ def test_mapping_validator_reports_missing_and_case_mismatch(tmp_path):
     )
     health = asyncio.run(unhealthy.health())
     assert health.status is HealthStatus.degraded and "host" in health.reason
+
+
+# --- permission denial -> unauthorized (SQLSTATE / driver error numbers; messages never kept) -----------------
+
+
+class _PgDenied(Exception):  # psycopg.errors.InsufficientPrivilege carries .sqlstate
+    sqlstate = "42501"
+
+
+class _PgAuth(Exception):
+    sqlstate = "28P01"
+
+
+class _MyDenied(Exception):  # pymysql.err.OperationalError(errno, message)
+    pass
+
+
+class _OdbcError(Exception):  # pyodbc.Error(sqlstate, message)
+    pass
+
+
+SECRET_TEXT = "permission denied for table secret_tbl_value"
+
+
+@pytest.mark.parametrize(("exc", "expected"), [
+    (_PgDenied(SECRET_TEXT), "unauthorized"),
+    (_PgAuth(SECRET_TEXT), "unauthorized"),
+    (_MyDenied(1142, SECRET_TEXT), "unauthorized"),
+    (_MyDenied(1143, SECRET_TEXT), "unauthorized"),
+    (_MyDenied(1044, SECRET_TEXT), "unauthorized"),
+    (_MyDenied(1045, SECRET_TEXT), "unauthorized"),
+    (_OdbcError("28000", "[SQL Server]Login failed for user (18456) (SQLDriverConnect)"), "unauthorized"),
+    (_OdbcError("42000", "[SQL Server]The SELECT permission was denied on the object (229) (SQLExecDirectW)"),
+     "unauthorized"),
+    (_OdbcError("42000", "[SQL Server]Incorrect syntax near (102) (SQLExecDirectW)"), "query_failed"),
+    (_MyDenied(1054, SECRET_TEXT), "query_failed"),
+    (RuntimeError(SECRET_TEXT), "query_failed"),
+])
+def test_permission_denial_maps_to_unauthorized_without_message(exc, expected):
+    from argus.adapters.sql.adapter import SqlUnavailable, driver_error
+
+    err = driver_error("query_failed", exc)
+    assert isinstance(err, SqlUnavailable) and err.code == expected
+    assert SECRET_TEXT not in str(err) and "secret_tbl" not in err.detail and "permission" not in err.detail
+
+
+def _denied_adapter(tmp_path, exc, *, at_connect=False):
+    path, log = _db(tmp_path, [_row(1, 1)]), []
+
+    class Cur(_Cur):
+        def execute(self, sql, params=()):
+            raise exc
+
+    def connect():
+        if at_connect:
+            raise exc
+        conn = _Conn(path, log)
+        conn.cursor = lambda: Cur(conn.c.cursor(), log)
+        return conn
+
+    return SqlViewAdapter(SRC, _view(relation="activity"), Settings(state_dir=tmp_path / "state"), connect=connect,
+                          dialect=SQLITE)
+
+
+@pytest.mark.parametrize("at_connect", [False, True])
+def test_denied_query_or_login_reports_unauthorized_everywhere(tmp_path, at_connect):
+    adapter = _denied_adapter(tmp_path, _PgDenied(SECRET_TEXT) if not at_connect else _PgAuth(SECRET_TEXT),
+                              at_connect=at_connect)
+    [page] = _pages(adapter, _req())
+    assert {c.state for c in page.coverage} == {CoverageState.unauthorized} and not page.events
+    assert page.warnings[0].code == "unauthorized" and SECRET_TEXT not in page.warnings[0].message
+    agg = asyncio.run(adapter.aggregate(AggregateRequest(**_req().model_dump())))
+    assert {c.state for c in agg.coverage} == {CoverageState.unauthorized}
+    assert all(b.count is None for b in agg.buckets)
+    assert asyncio.run(adapter.health()).status is HealthStatus.unauthorized
+    ev = asyncio.run(adapter.evidence_lookup(EventRef(source_id="src-1", raw_locator="key:1"), _req()))
+    assert ev.status is EvidenceStatus.unauthorized

@@ -100,6 +100,7 @@ export function CaseDetailPage() {
   const { caseId = "" } = useParams();
   const [load, retry] = useLoad(useCallback((s: AbortSignal) => Promise.all([casesApi.detail(caseId, s), api.me(s)]), [caseId]));
   const [refreshed, setRefreshed] = useState<CaseDetail | null>(null);
+  if (load.state === "error") return <Page title="Case"><Result load={load} retry={retry}>{() => null}</Result></Page>;
   return (
     <Result load={load} retry={retry}>
       {([loaded, me]) => {
@@ -212,7 +213,7 @@ function Members({ c, owner, onChange }: { c: CaseDetail; owner: boolean; onChan
     <>
       <ul className="plain-list" aria-label="Members">
         {c.members.map((m) => (
-          <li key={m.user_id} className="chip-row">
+          <li key={m.user_id}><span className="chip-row">
             <strong>{m.username}</strong>
             {m.owner && <Chip tone="ok">Owner</Chip>}
             <span className="chip-note">{m.roles.join(", ")}</span>
@@ -230,7 +231,7 @@ function Members({ c, owner, onChange }: { c: CaseDetail; owner: boolean; onChan
                 )}
               </>
             )}
-          </li>
+          </span></li>
         ))}
       </ul>
       <Failed failure={state.failure} />
@@ -310,7 +311,7 @@ function CaseFindings({ caseId }: { caseId: string }) {
         <ul className="plain-list" aria-label="Case findings">
           {fs.map((f) => (
             <li key={f.finding.finding_id}>
-              <Link to={`/findings/${enc(f.finding.finding_id)}`}>{f.finding.subject_ref ?? "no subject"}, {periodText(f.finding.period)}</Link>
+              <Link to={`/findings/${enc(f.finding.finding_id)}`}>{f.finding.subject_ref ?? "no subject"}, {periodText(f.finding.period)}</Link>{" "}
               <span className="chip-note">{f.finding.disposition.state}, version {f.finding.version}</span>
             </li>
           ))}
@@ -328,7 +329,7 @@ function CaseAlerts({ caseId }: { caseId: string }) {
         <ul className="plain-list" aria-label="Case alerts">
           {as.map((a) => (
             <li key={a.alert_id}>
-              <Link to="/alerts">{a.subject_ref ?? "no subject"}, {periodText(a.period)}</Link>
+              <Link to="/alerts">{a.subject_ref ?? "no subject"}, {periodText(a.period)}</Link>{" "}
               <span className="chip-note">{a.status}, {a.mode}</span> {a.reason}
             </li>
           ))}
@@ -473,7 +474,7 @@ function FieldRow({ k, v }: { k: string; v: string }) {
 }
 
 const REQUEST_TEXT: Record<RequestState, string> = {
-  pending: "Awaiting an approver", preserved: "Preserved", refused: "Refused", failed: "Failed", withdrawn: "Withdrawn",
+  pending: "Awaiting an approver", authorizing: "Being preserved", preserved: "Preserved", refused: "Refused", failed: "Failed", withdrawn: "Withdrawn",
 };
 
 function RequestRow({ r, mine, onChanged }: { r: PreservationRequest; mine: boolean; onChanged: () => void }) {

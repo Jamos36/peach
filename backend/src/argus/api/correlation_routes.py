@@ -36,6 +36,7 @@ from argus.contracts import (
 )
 from argus.correlation import Anchor, Correlation, CorrelationConfig, Link, Observation, correlate
 from argus.correlation import store as summaries
+from argus.correlation.links import run_key
 from argus.correlation.retrieve import clip, resolved_frame, retrieve, subject_map
 from argus.db import audit, list_sources
 from argus.discovery import findings as finding_store
@@ -215,7 +216,8 @@ def job_correlation(job_id: str, request: Request, conn: Conn, who: Evidence,
         found = found.model_copy(update={"subject_id": subjects.get((found.refs[0].source_id, found.subject_id))})
     if window is None:
         raise ApiError(409, "anchor_outside_run", "the anchor period lies outside the run interval")
-    result = correlate(resolved_frame(events, subjects), found, window, cfg, _lineage(conn), salt=plan.run_id,
+    result = correlate(resolved_frame(events, subjects), found, window, cfg, _lineage(conn),
+                       salt=run_key(request.app.state.settings, plan.run_id),
                        window_clipped=clipped, co_occurrence=co_occurrence, sources=reads)
     summaries.save(conn, job_id, key, result)
     return CorrelationView(job_id=job_id, state="available", correlation=result)

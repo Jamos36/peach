@@ -61,7 +61,7 @@ The attempt's state is written to the database every 10 s and again at the end. 
 
 - **RSS is per process, not per job.** With `ARGUS_WORKER_IN_PROCESS=true` (the default), the API and the worker share one process. Analyst requests running at the same time add to the sampled RSS. Run measurement windows with the worker as a separate process (`python -m argus.worker`, `ARGUS_WORKER_IN_PROCESS=false`) when you need job-only figures, and record which mode was used.
 - **`ru_maxrss` only rises.** It is the lifetime peak of the process, which includes earlier jobs and startup. Use `rss_sampled_bytes` minus `rss_baseline_bytes` for the job's own growth. That figure is an approximation: it misses spikes shorter than the 0.5 s sampling interval between samples.
-- **Transfer bytes** are the size of the normalized results the planner received (`source<i>_transfer_bytes`, from the 04B accounting), not wire bytes. The single-source runner does not count queries or bytes per source, so the report labels those `not_measured` for that run kind.
+- **Transfer bytes** are the size of the normalized results received (`source<i>_transfer_bytes`, from the 04B accounting), not wire bytes. Both the planner and the single-source runner count them, and one query per source call (for a detailed scan, one per page fetch that contacts the source), through `argus.pipeline.runner.SourceSpend`. A source with no counted call reports `not_measured`.
 - **Tokens** come from the 07C inference ledger. Responses without token counts are counted separately and named in the metric's note.
 - **Limits:**
   - Plan budgets are the effective ones, including the latest revision.

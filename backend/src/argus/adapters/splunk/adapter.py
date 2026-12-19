@@ -8,6 +8,15 @@ never interpolated raw. Results of a finished job are a fixed artifact, so offse
 A successful HTTP response can still be incomplete: a finalized job, a resultCount at the configured site
 result limit, a limit message from Splunk, or fewer retrievable rows than resultCount all mark coverage
 truncated. Jobs are deleted after the last page and cancelled on cancel().
+
+Mapping validation (04D): a renamed or removed subject field makes the scoped search match nothing, which would
+read as zero activity. Whenever an aggregate or a stream job returns no result at all, one bounded validation job
+runs over the same interval: the approved base search with an adapter-generated pipeline only,
+`search (<template>) | head <field_check_rows> | stats count AS argus_total, count(<field>) AS argus_f<i> ...`
+over the subject, timestamp and (when mapped) tenant fields. It returns counts only, never record values, and is
+not subject-scoped (a subject-scoped check could not tell a renamed field from a true zero). Records present but
+a mapped field counted zero in the sample: `mapping_field_missing`, coverage failed (never zero). No records at
+all in the interval: the zero is true. The health test runs it over the last day.
 """
 
 import asyncio
@@ -32,6 +41,7 @@ from argus.contracts import (
     EvidenceResult,
     EvidenceStatus,
     HealthStatus,
+    Interval,
     Notice,
     Page,
     PageCounts,
@@ -49,15 +59,18 @@ from ..common import (
     CursorInvalid,
     FieldMapping,
     MappingNotApproved,
+    Now,
     RecordMapper,
     SourceError,
     bucket_step,
     coverage,
+    declared_retention_start,
     decode_cursor,
     encode_cursor,
     explicit_buckets,
     request_json,
     require_approved,
+    utc_now,
 )
 
 ADAPTER = "splunk"
@@ -71,6 +84,7 @@ _UNSAFE = re.compile(r"[|`\[\]\\()]|\b(?:earliest|latest|_index_earliest|_index_
                      r"(?:days|hours|minutes|months)ago|searchtimespan\w*)\s*=", re.IGNORECASE)
 _SID = re.compile(r"[A-Za-z0-9_.@-]+")
 _LIMIT_MSG = re.compile(r"maxresultrows|max_count|truncat|limit|exceed", re.IGNORECASE)
+MAPPING_FIELD_MISSING = "mapping_field_missing"
 
 
 class SearchTemplate(Contract):
@@ -104,6 +118,8 @@ class SplunkOptions(Contract):
     job_ttl_seconds: PositiveInt
     timeout_seconds: PositiveFloat
     ca_file: str | None = None
+    # events sampled (most recent first) by the mapping validation job; bounds its cost
+    field_check_rows: PositiveInt = Field(default=10_000, le=1_000_000)
 
 
 def quote(value: str) -> str:
@@ -121,9 +137,19 @@ class SplunkAdapter:
         template: SearchTemplate,
         settings: Settings,
         transport: httpx.AsyncBaseTransport | None = None,
+        *,
+        retention_days: int | None = None,
+        now: Now = utc_now,
     ):
+        """`retention_days`: the index retention declared in the approved definition (frozenTimePeriodInSecs as
+        days, rounded down); days before now - retention_days are `absent` (before_retention), never zero. Unset:
+        retention unknown (nothing marked absent). Splunk's own floor would need a metadata or tstats search
+        outside the approved template, so it is declared, not queried."""
         if source.kind != ADAPTER or not source.secret_ref:
             raise ValueError("source must be kind 'splunk' with a secret_ref")
+        if retention_days is not None and retention_days < 1:
+            raise ValueError("retention_days must be positive")
+        self.retention_days, self._now = retention_days, now
         require_approved(mapping)
         if not (template.approved and template.approved_by):
             raise MappingNotApproved(f"search {template.id}:{template.version} is not approved")
@@ -149,6 +175,7 @@ class SplunkAdapter:
             snapshot_pagination=True,  # offsets into a finished job's result artifact
             fields=("timestamp", "subject_ref", *sorted(self.mapping.fields)),
             max_page_size=self.opts.page_size,
+            retention_start=declared_retention_start(self.retention_days, self._now),
         )
 
     async def health(self) -> SourceHealth:
@@ -156,9 +183,14 @@ class SplunkAdapter:
         try:
             async with self._client() as client:
                 await request_json(client, "GET", "/services/server/info", params={"output_mode": "json"})
+                missing = await self.missing_fields(client, Interval(start=now - timedelta(days=1), end=now),
+                                                    "health")
         except SourceError as e:
             status = HealthStatus.unauthorized if e.code == "unauthorized" else HealthStatus.unavailable
             return SourceHealth(source_id=self.source.id, status=status, checked_at=now, reason=e.code)
+        if missing:
+            return SourceHealth(source_id=self.source.id, status=HealthStatus.degraded, checked_at=now,
+                                reason=f"{MAPPING_FIELD_MISSING}: {', '.join(missing)}")
         return SourceHealth(source_id=self.source.id, status=HealthStatus.ok, checked_at=now, last_success_at=now)
 
     async def estimate(self, request: SourceRequest) -> Estimate:
@@ -188,7 +220,7 @@ class SplunkAdapter:
         counts, reasons = Counter(), []
         try:
             async with self._client() as client:
-                sid = await self._create(client, request, search)
+                sid = await self._create(client, request.run_id, request.interval, search)
                 try:
                     content = await self._wait(client, sid, request.run_id)
                     reasons = self._limit_reasons(content)
@@ -208,6 +240,10 @@ class SplunkAdapter:
                         offset += len(rows)
                 finally:
                     await self._delete(client, sid, request.run_id)
+                if not counts and not reasons and (missing := await self.missing_fields(
+                        client, request.interval, request.run_id)):
+                    return AggregateResult(buckets=(), truncated=False, warnings=(_missing_notice(missing),),
+                                           coverage=coverage(request, CoverageState.failed, MAPPING_FIELD_MISSING))
         except SourceError as e:
             state = CoverageState.unauthorized if e.code == "unauthorized" else CoverageState.failed
             return AggregateResult(buckets=(), coverage=coverage(request, state, e.code), truncated=False,
@@ -247,7 +283,7 @@ class SplunkAdapter:
         async with client:
             try:
                 if first:
-                    st["sid"] = await self._create(client, request, self.search_string(request, tail))
+                    st["sid"] = await self._create(client, run, request.interval, self.search_string(request, tail))
                 self._jobs.setdefault(run, set()).add(st["sid"])
                 content = await self._wait(client, st["sid"], run)
             except SourceError as e:
@@ -262,6 +298,19 @@ class SplunkAdapter:
             if run in self._cancelled:
                 return
             total, reasons = content["resultCount"], self._limit_reasons(content)
+            if total == 0 and not reasons:  # nothing at all: a renamed filter field must not read as zero
+                try:
+                    missing = await self.missing_fields(client, request.interval, run)
+                except SourceError as e:
+                    await self._delete(client, st["sid"], run)
+                    yield _failed(request, e, None)
+                    return
+                if missing:
+                    await self._delete(client, st["sid"], run)
+                    yield Page(events=(), counts=PageCounts(returned=0), truncated=False, resumable=False,
+                               coverage=coverage(request, CoverageState.failed, MAPPING_FIELD_MISSING),
+                               warnings=(_missing_notice(missing),))
+                    return
             provenance = Provenance(adapter=ADAPTER, adapter_version=ADAPTER_VERSION,
                                     retrieved_at=datetime.now(UTC), snapshot_ref=f"splunk-job:{st['sid']}")
             mapper = RecordMapper(self.mapping, self.source.id, provenance)
@@ -339,6 +388,36 @@ class SplunkAdapter:
             except SourceError:
                 pass
 
+    def field_check_search(self) -> str:
+        """The validation search: approved base search plus an adapter-generated, value-free counting pipeline."""
+        stats = ", ".join(f"count({f}) AS argus_f{i}" for i, f in enumerate(self._checked_fields()))
+        return (f"search ({self.template.search}) | head {self.opts.field_check_rows} "
+                f"| stats count AS argus_total, {stats}")
+
+    async def missing_fields(self, client: httpx.AsyncClient, interval: Interval, run_id: str) -> tuple[str, ...]:
+        """Mapped filter fields counted zero in a bounded sample of the approved search over `interval` while the
+        sample holds records; () when they are present or no record exists. Raises SourceError."""
+        wanted = self._checked_fields()
+        sid = await self._create(client, run_id, interval, self.field_check_search())
+        try:
+            content = await self._wait(client, sid, run_id)
+            rows = (await self._results(client, sid, 0, 1)).get("results") if content["resultCount"] else []
+        finally:
+            await self._delete(client, sid, run_id)
+        if not rows:
+            return ()
+        row = rows[0] if isinstance(rows, list) and isinstance(rows[0], dict) else {}
+        counts = [row.get(k) for k in ("argus_total", *(f"argus_f{i}" for i in range(len(wanted))))]
+        if not all(isinstance(c, str | int) and not isinstance(c, bool) and str(c).isdigit() for c in counts):
+            raise SourceError("invalid_response")
+        if int(counts[0]) == 0:
+            return ()
+        return tuple(f for f, n in zip(wanted, counts[1:], strict=True) if int(n) == 0)
+
+    def _checked_fields(self) -> list[str]:
+        m = self.mapping
+        return [m.subject_field, m.timestamp_field] + ([m.fields["tenant"]] if "tenant" in m.fields else [])
+
     # --- internals --------------------------------------------------------------------------------
 
     def _check(self, request: SourceRequest) -> None:
@@ -357,8 +436,7 @@ class SplunkAdapter:
                                    headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
                                    timeout=self.opts.timeout_seconds, follow_redirects=False, **kwargs)
 
-    async def _create(self, client: httpx.AsyncClient, request: SourceRequest, search: str) -> str:
-        iv = request.interval
+    async def _create(self, client: httpx.AsyncClient, run_id: str, iv: Interval, search: str) -> str:
         body = await request_json(client, "POST", JOBS, data={
             "search": search,
             "earliest_time": f"{iv.start.timestamp():.6f}",
@@ -370,7 +448,7 @@ class SplunkAdapter:
         sid = body.get("sid")
         if not isinstance(sid, str) or not _SID.fullmatch(sid):
             raise SourceError("invalid_response")
-        self._jobs.setdefault(request.run_id, set()).add(sid)
+        self._jobs.setdefault(run_id, set()).add(sid)
         return sid
 
     async def _wait(self, client: httpx.AsyncClient, sid: str, run: str) -> dict:
@@ -462,6 +540,11 @@ def _page_notices(rejected: Counter, excluded: int) -> tuple[Notice, ...]:
     if excluded:
         out.append(Notice(code="out_of_scope_dropped", message=f"{excluded} records outside scope dropped"))
     return tuple(out)
+
+
+def _missing_notice(fields: tuple[str, ...]) -> Notice:
+    return Notice(code=MAPPING_FIELD_MISSING,
+                  message=f"mapped fields missing in the approved search's records: {', '.join(fields)}")
 
 
 def _failed(request: SourceRequest, e: SourceError, cursor: str | None, expires: datetime | None = None) -> Page:

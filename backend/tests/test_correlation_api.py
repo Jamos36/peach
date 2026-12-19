@@ -124,3 +124,18 @@ def test_module_unavailable(tmp_path, monkeypatch):
     e = base.make_env(tmp_path)
     e.app.state.correlation_config = CONFIG
     assert at_event(e).status_code == 424
+
+
+def test_key_digests_are_not_computable_from_the_run_id(env):
+    """L4: the route digests shared keys under the run's secret key, not the visible run id."""
+    import hashlib
+
+    from argus.contracts import RunPlan
+    from argus.correlation.links import run_key
+
+    (lk,) = at_event(env).json()["correlation"]["chains"][0]["links"]
+    with env.app.state.db.transaction() as conn:
+        row = conn.execute("SELECT plan_json FROM jobs WHERE id = ?", (env.job,)).fetchone()
+    run_id = RunPlan.model_validate_json(row["plan_json"]).run_id
+    assert lk["keys"][0]["key_digest"] != hashlib.sha256(f"{run_id}|file_hash|hash-0000abcd".encode()).hexdigest()[:12]
+    assert run_key(env.app.state.settings, run_id) != run_id

@@ -112,7 +112,7 @@ export interface RetainedEvidence {
   integrity: IntegrityCheck;
 }
 
-export type RequestState = "pending" | "preserved" | "refused" | "failed" | "withdrawn";
+export type RequestState = "pending" | "authorizing" | "preserved" | "refused" | "failed" | "withdrawn";
 
 export interface PreservationRequest {
   request_id: string;

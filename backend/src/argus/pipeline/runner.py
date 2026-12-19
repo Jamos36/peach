@@ -72,6 +72,7 @@ _S = CoverageState
 _RANK = [_S.failed, _S.unauthorized, _S.truncated, _S.unknown, _S.absent, _S.sampled, _S.available, _S.examined]
 _FAILED = {_S.failed, _S.unauthorized}
 BEFORE_RETENTION = "before_retention"
+OUTSIDE_EXPORT_PERIOD = "outside_export_period"  # file export: outside the declared covered period (absent)
 _CODE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
 
@@ -84,9 +85,10 @@ class SupportsRetentionFloor(Protocol):
     empty source). It reads one aggregate value (a MIN), never record values, and raises on source errors
     (treated as unknown). Days before the floor are `absent` (`before_retention`), never zero.
     Implemented: sql (MIN over the approved view), elastic (min aggregation over the configured indices).
-    Absent (unknown): splunk, rest, and file_export (an export's first row is not a retention boundary: a
-    subject-scoped export starts at the subject's first activity, so inferring a floor would turn true zero
-    days into absent ones; the export's covered period must be declared and checked at the site).
+    Declared instead (`capabilities().retention_start`, no source call): splunk and rest from `retention_days`
+    in the approved definition (unset: unknown). file_export never infers a floor from its first row (a
+    subject-scoped export starts at the subject's first activity); it reports requests outside the declared
+    covered period itself as `absent` / `outside_export_period`.
     """
 
     async def retention_floor(self, request: SourceRequest) -> datetime | None: ...
@@ -285,6 +287,64 @@ class WindowScan:
     error_code: str | None = None  # payload-free failure code when failed (source status)
 
 
+class SourceBudgetExhausted(BudgetExhausted):
+    def __init__(self, source_id: str, budget: str):
+        super().__init__()
+        self.source_id, self.budget = source_id, budget
+
+
+class SourceSpend:
+    """Per-source spend of one run, the single record both runners write and reconciliation, the budgets tab,
+    the budget stop and performance read: `source<i>_queries` (one per source call; for a detailed scan one per
+    page fetch that contacts the source) and `source<i>_transfer_bytes` (measured result bytes), i = index in
+    plan.source_ids. A call is refused (SourceBudgetExhausted) once max_queries_per_source or
+    max_transfer_bytes_per_source is spent."""
+
+    def __init__(self, ctx: JobContext, source_id: str, index: int):
+        self.ctx, self.source_id = ctx, source_id
+        self.queries, self.transfer = f"source{index}_queries", f"source{index}_transfer_bytes"
+
+    def queries_left(self) -> int | None:
+        cap = self.ctx.plan.budgets.max_queries_per_source
+        return None if cap is None else cap - self.ctx.spent(self.queries)
+
+    def check(self) -> None:
+        """Refuse the next call when a per-source budget is spent."""
+        if (left := self.queries_left()) is not None and left <= 0:
+            raise SourceBudgetExhausted(self.source_id, "queries")
+        cap = self.ctx.plan.budgets.max_transfer_bytes_per_source
+        if cap is not None and self.ctx.spent(self.transfer) >= cap:
+            raise SourceBudgetExhausted(self.source_id, "transfer_bytes")
+
+    def query(self) -> None:
+        self.ctx.spend(self.queries, 1)
+
+    def transferred(self, n: int) -> None:
+        self.ctx.spend(self.transfer, n)
+
+    def page_hooks(self, before: Callable[[], None] | None = None, after: Callable[[Page], None] | None = None,
+                   on_error: Callable[[Exception], None] | None = None) -> "PageHooks":
+        """Hooks for one detailed scan: a fetch after a page without next_cursor makes no source call and is
+        neither checked nor counted. `before` runs between the budget check and the count (the planner's
+        throttle), `after` after the page is counted."""
+        more = [True]
+
+        def before_page() -> None:
+            if more[0]:
+                self.check()
+                if before is not None:
+                    before()
+                self.query()
+
+        def after_page(page: Page) -> None:
+            more[0] = page.next_cursor is not None
+            self.transferred(len(page.model_dump_json()))
+            if after is not None:
+                after(page)
+
+        return PageHooks(before_page=before_page, after_page=after_page, on_error=on_error)
+
+
 def row_budget(ctx: JobContext) -> Budgets:
     """Request budget carrying the job's remaining max_rows; BudgetExhausted when none is left."""
     max_rows = ctx.plan.budgets.max_rows
@@ -306,8 +366,11 @@ def scan_window(ctx: JobContext, binding: SourceBinding, w: Window, spill_name: 
                             tenant=binding.tenant, fields=binding.fields,
                             interval=Interval(start=w.start, end=w.end), budget=budget,
                             page_size=page_rows or batch_rows)
+    s = getattr(ctx, "settings", None)
+    headroom = ctx.scratch_headroom if s is not None and s.scratch_quota_bytes is not None \
+        and s.scratch_total_bytes is not None and hasattr(ctx, "scratch_headroom") else None
     buf = WindowBuffer(ctx.scratch_dir / "pipeline" / "spill" / spill_name, memory_bytes, ctx.check_scratch,
-                       quota_bytes)
+                       quota_bytes, headroom)
     tally = _Tally(binding.subject_refs)
     procs = _Processes()
     raised: str | None = None
@@ -339,6 +402,8 @@ def scan_window(ctx: JobContext, binding: SourceBinding, w: Window, spill_name: 
     meta = {"events": int(counts["events"].sum()), "invalid_rows": tally.invalid.total(),
             "source_rejected": tally.source_rejected, "subjects": len(binding.subject_refs),
             "subjects_incomplete": gaps, "truncated": tally.truncated, "spilled": buf.spilled}
+    if any(why == OUTSIDE_EXPORT_PERIOD for _, why in tally.state.values()):
+        meta["outside_export_period"] = True  # the export's declared covered period ends inside the window
     failures = [(st, why) for st, why in tally.state.values() if st in _FAILED]
     code = raised or next((why if why and _CODE.match(why) else st.value for st, why in failures), None)
     return WindowScan(subject_days, action_days, process_days, bool(failures), gaps, meta,
@@ -402,10 +467,11 @@ def commit_before_retention(ctx: JobContext, w: Window, subjects: tuple[str, ...
 
 def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, windows: list[Window],
                    batch_rows: int, memory_bytes: int, quota_bytes: int | None = None,
-                   floor: datetime | None = None, page_rows: int | None = None) -> tuple[int, int]:
+                   floor: datetime | None = None, page_rows: int | None = None, index: int = 0) -> tuple[int, int]:
     """Process uncommitted windows of one source. Returns (failed windows, incomplete subject-days). Windows
     ending at or before `floor` (the source's retention floor) are committed as absent without a source call."""
     failed = incomplete = 0
+    spend = SourceSpend(ctx, source_id, index)
     for n, w in enumerate(split_at(windows, floor)):
         ctx.raise_if_cancelled()
         if ctx.is_committed(w):
@@ -416,8 +482,8 @@ def process_source(ctx: JobContext, binding: SourceBinding, source_id: str, wind
         budget = row_budget(ctx)
         ctx.spend("source_requests", 1)
         with perf.measure("window.detailed", source_id) as m:  # 19A: scan, features and commit of one window
-            scan = scan_window(ctx, binding, w, f"w{n}", batch_rows, memory_bytes, budget, quota_bytes=quota_bytes,
-                               page_rows=page_rows)
+            scan = scan_window(ctx, binding, w, f"w{n}", batch_rows, memory_bytes, budget, spend.page_hooks(),
+                               quota_bytes=quota_bytes, page_rows=page_rows)
             m.rows = scan.meta["events"]
             write_window(ctx, w, scan.subject_days, scan.action_days, scan.process_days)
             ctx.record_source_contact(source_id, scan.error_code if scan.failed else None)
@@ -446,7 +512,8 @@ def run(ctx: JobContext, settings: Settings, binder: Binder = unbound) -> Outcom
             total += 1
             ctx.set_windows_total(total)
         f, g = process_source(ctx, binding, src, windows, batch_rows, memory_bytes,
-                              settings.scratch_quota_bytes, floor, settings.pipeline_page_rows)
+                              settings.scratch_quota_bytes, floor, settings.pipeline_page_rows,
+                              ctx.plan.source_ids.index(src))
         failed, incomplete = failed + f, incomplete + g
     if failed or incomplete:
         return Outcome.partial(f"{failed} windows failed and not committed; {incomplete} subject-days incomplete")
@@ -471,7 +538,7 @@ def bind_file_export(settings: Settings, ctx: JobContext, source_id: str, origin
     supplies the designated file, approved mapping and resolved subjects). Other kinds: `unbound`."""
     staged = stage_file(original, settings=settings, run_id=ctx.run_id, source_id=source_id, bounds=bounds,
                         quota_check=ctx.check_scratch)
-    adapter = FileExportAdapter(staged, fmt, mapping, bounds,
+    adapter = FileExportAdapter(staged, fmt, mapping, bounds, settings=settings,
                                 read_ahead_pages=settings.file_export_read_ahead_pages or 1,
                                 aggregate_index_rows=settings.file_export_aggregate_index_rows)
     return SourceBinding(adapter, subject_refs, fields)

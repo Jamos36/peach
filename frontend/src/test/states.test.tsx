@@ -66,3 +66,25 @@ describe("backend states", () => {
     expect(screen.queryByRole("navigation")).toBeNull();
   });
 });
+
+describe("refused pages (browser e2e finding)", () => {
+  const analyst = { user_id: "user-a", username: "user-a", roles: ["analyst"] };
+  const approver = { user_id: "user-c", username: "user-c", roles: ["approver"] };
+  const forbidden = { status: 403, body: { code: "forbidden", message: "permission required" } };
+
+  it("explains a permission refusal without offering a pointless retry", async () => {
+    stubApi({ "/auth/me": { body: analyst }, "/modules": { body: modulesResponse([core]) }, "/admin/users": forbidden });
+    renderAt("/setup/users");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/Your account's roles do not allow this/);
+    expect(alert.textContent).toContain("forbidden");
+    expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("keeps the page heading on a refused case page", async () => {
+    stubApi({ "/auth/me": { body: approver }, "/modules": { body: modulesResponse([core]) }, "/cases/case-1": forbidden });
+    renderAt("/cases/case-1");
+    expect(await screen.findByRole("heading", { level: 1, name: "Case" })).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toMatch(/do not allow this/);
+  });
+});

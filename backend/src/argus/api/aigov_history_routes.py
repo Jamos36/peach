@@ -189,8 +189,12 @@ def _decide(request: Request, conn: sqlite3.Connection, who: Principal, exceptio
         raise ApiError(409, "self_decision", "the requester cannot decide their own exception")
     if r["state"] != "requested":
         raise ApiError(409, "already_decided", "this exception has already been decided", {"state": r["state"]})
-    conn.execute("UPDATE aigov_exceptions SET state = ?, decided_by = ?, decided_at = ?, decision_note = ? "
-                 "WHERE id = ?", (state, who.user_id, ts(now_utc()), (note or "").strip() or None, exception_id))
+    # Conditional: a concurrent decision committed after the check above wins and this one answers 409.
+    cur = conn.execute("UPDATE aigov_exceptions SET state = ?, decided_by = ?, decided_at = ?, decision_note = ? "
+                       "WHERE id = ? AND state = 'requested'",
+                       (state, who.user_id, ts(now_utc()), (note or "").strip() or None, exception_id))
+    if cur.rowcount != 1:
+        raise ApiError(409, "already_decided", "this exception has already been decided")
     audit(conn, who.user_id, action, "aigov_exception", exception_id, state)
     return _exc(_one(conn, exception_id), now_utc(), None)
 

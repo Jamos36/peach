@@ -7,6 +7,7 @@ version.
 
 import asyncio
 import json
+import re
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
@@ -66,6 +67,43 @@ class SqlUnavailable(RuntimeError):
 
 Connect = Callable[[], Any]
 
+UNAUTHORIZED = "unauthorized"
+# Permission or authentication denials (04D), read from the driver error's code fields, never its message text:
+# PostgreSQL SQLSTATE (psycopg `e.sqlstate`): 42501 insufficient_privilege, 28000/28P01 invalid authorization;
+# MySQL error numbers (pymysql `e.args[0]`): 1142/1143 table/column access denied, 1044 database access denied,
+# 1045 login denied; ODBC SQLSTATE (pyodbc `e.args[0]`): 28000 invalid authorization, and 42000 (syntax error
+# *or* access violation) only with a SQL Server permission error number: 229/230 object/column permission
+# denied, 262 statement permission denied, 300 VIEW SERVER STATE etc., 916 database access, 4060 cannot open
+# database.
+_PG_DENIED = frozenset({"42501", "28000", "28P01"})
+_MYSQL_DENIED = frozenset({1142, 1143, 1044, 1045})
+_MSSQL_DENIED = frozenset({229, 230, 262, 300, 916, 4060})
+_ODBC_NATIVE = re.compile(r"\((\d{1,6})\)")
+
+
+def _denied(e: BaseException) -> bool:
+    """True when a DB-API driver error is a permission or authentication denial. Inspects code fields only; the
+    ODBC message is searched for the native error number and is never kept."""
+    state = getattr(e, "sqlstate", None)
+    if isinstance(state, str):
+        return state in _PG_DENIED
+    args = getattr(e, "args", ())
+    first = args[0] if args else None
+    if isinstance(first, int) and not isinstance(first, bool):
+        return first in _MYSQL_DENIED
+    if isinstance(first, str) and len(first) == 5 and first.isalnum():
+        if first == "28000":
+            return True
+        if first == "42000" and len(args) > 1 and isinstance(args[1], str):
+            return any(int(n) in _MSSQL_DENIED for n in _ODBC_NATIVE.findall(args[1]))
+    return False
+
+
+def driver_error(code: str, e: BaseException) -> "SqlUnavailable":
+    """Payload-free SqlUnavailable for a driver exception: `unauthorized` for a denial, else `code`; the detail is
+    the exception class name only (driver messages may echo values)."""
+    return SqlUnavailable(UNAUTHORIZED if _denied(e) else code, type(e).__name__)
+
 
 class SqlSession:
     """Connection factory plus single-query units of work for one source and dialect."""
@@ -118,7 +156,7 @@ class SqlSession:
         except SqlUnavailable:
             raise
         except Exception as e:
-            raise SqlUnavailable("connect_failed", type(e).__name__) from e
+            raise driver_error("connect_failed", e) from e
         try:
             cur = conn.cursor()
             if self.dialect.begin:
@@ -127,12 +165,16 @@ class SqlSession:
             names = [d[0] for d in cur.description or ()]
             return [tuple(r) for r in cur.fetchall()], names
         except Exception as e:
-            raise SqlUnavailable("query_failed", type(e).__name__) from e
+            raise driver_error("query_failed", e) from e
         finally:
             try:
                 conn.rollback()  # never commit
             finally:
                 conn.close()
+
+
+def _failed_state(e: "SqlUnavailable") -> CoverageState:
+    return CoverageState.unauthorized if e.code == UNAUTHORIZED else CoverageState.failed
 
 
 def check_view(view: ApprovedView, session: SqlSession) -> ViewCheck:
@@ -201,7 +243,7 @@ class SqlViewAdapter:
         try:
             check = await asyncio.to_thread(check_view, self.view, self.session)
         except SqlUnavailable as e:
-            return status(HealthStatus.unavailable, str(e))
+            return status(HealthStatus.unauthorized if e.code == UNAUTHORIZED else HealthStatus.unavailable, str(e))
         if not check.ok:
             return status(HealthStatus.degraded, f"view lacks mapped columns: {', '.join(check.missing)}")
         return status(HealthStatus.ok)
@@ -259,7 +301,7 @@ class SqlViewAdapter:
         complete = all(b.count is not None for b in buckets)
         if failure:
             warnings.append(self._notice(failure))
-            state, reason = CoverageState.failed, failure.code
+            state, reason = _failed_state(failure), failure.code
         elif not complete:
             warnings.append(
                 Notice(
@@ -334,7 +376,7 @@ class SqlViewAdapter:
                     counts=PageCounts(returned=0),
                     truncated=False,
                     warnings=(self._notice(e),),
-                    coverage=coverage(request, CoverageState.failed, e.code, None),
+                    coverage=coverage(request, _failed_state(e), e.code, None),
                     next_cursor=request.cursor if first else self._encode_cursor(request, after, emitted),
                     resumable=True,
                 )  # retry from the last completed page
@@ -401,7 +443,8 @@ class SqlViewAdapter:
                 self.session.run, *self.t.lookup(request.subject_refs, *self._bounds(request.interval), key)
             )
         except SqlUnavailable as e:
-            return EvidenceResult(ref=ref, status=EvidenceStatus.unavailable, reason=e.code)
+            status = EvidenceStatus.unauthorized if e.code == UNAUTHORIZED else EvidenceStatus.unavailable
+            return EvidenceResult(ref=ref, status=status, reason=e.code)
         if not rows:
             return EvidenceResult(
                 ref=ref,

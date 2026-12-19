@@ -8,6 +8,7 @@ link      events sharing a configured key value, adjacent in time on that key, w
 """
 
 import hashlib
+import hmac
 import re
 from collections import defaultdict
 from collections.abc import Mapping
@@ -17,8 +18,10 @@ from itertools import pairwise
 
 import polars as pl
 
+from argus.adapters.common import cursor_key
 from argus.contracts import EventRef
 from argus.identity import dedup_exact, lineage_root, link_copies
+from argus.settings import Settings
 
 from .model import (
     STRENGTH_RANK,
@@ -98,8 +101,21 @@ def _duration(seconds: float) -> str:
     return "".join(f"{v}{u}" for v, u in ((h, "h"), (m, "m")) if v or (u == "m" and h)) + f"{s}s"
 
 
+_RUN_KEY_DOMAIN = b"argus.run_key/1\x00"
+_DIGEST_DOMAIN = b"argus.correlation.key/1\x00"
+
+
+def run_key(settings: Settings, run_id: str, purpose: str = "correlation") -> str:
+    """The run's secret digest key for `purpose` (hex): HMAC-SHA256 of the purpose and run id under the deployment
+    key (`<state_dir>/cursor.key`). Pass it as `salt` (correlation, graph); it is never stored or shown."""
+    msg = _RUN_KEY_DOMAIN + purpose.encode() + b"\x00" + run_id.encode()
+    return hmac.new(cursor_key(settings), msg, hashlib.sha256).hexdigest()
+
+
 def _digest(salt: str, rule: str, value: str) -> str:
-    return hashlib.sha256(f"{salt}|{rule}|{value}".encode()).hexdigest()[:12]
+    """Keyed digest of a shared key value: HMAC-SHA256 under `salt` (the run key), so it cannot be recomputed from
+    a guessed value without the deployment key."""
+    return hmac.new(salt.encode(), _DIGEST_DOMAIN + f"{rule}\x00{value}".encode(), hashlib.sha256).hexdigest()[:24]
 
 
 def _skew(cfg: CorrelationConfig, obs: Observation) -> float | None:

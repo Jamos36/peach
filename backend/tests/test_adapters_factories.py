@@ -163,3 +163,54 @@ def test_other_kinds_build_from_definition_with_core_options_removed(s, module, 
     assert type(adapter).__name__ == cls
     with pytest.raises(DefinitionUnavailable):
         module.from_source_config(cfg(kind, definition="def-9", **options), s)
+
+
+def test_file_export_declared_period_comes_from_the_definition(s, export):
+    from argus.contracts import CoverageState
+
+    define(s, "def-1", FILE_DEF | {"covered_from": "2026-01-02T00:00:00Z", "covered_to": "2026-01-05T00:00:00Z"})
+    a = file_export.from_source_config(cfg("file_export", path=str(export)), s, run_id="run-1", stage=True)
+    assert (a.covered_from, a.covered_to) == (T0 + timedelta(days=1), T0 + timedelta(days=4))
+
+    async def pages():
+        return [p async for p in a.stream_pages(_request("run-1"))]
+
+    (page,) = asyncio.run(pages())
+    assert {(c.state, c.reason) for c in page.coverage} == {(CoverageState.absent, "outside_export_period")}
+    define(s, "def-1", FILE_DEF | {"covered_from": "2026-01-05T00:00:00Z", "covered_to": "2026-01-02T00:00:00Z"})
+    with pytest.raises(DefinitionUnavailable) as err:
+        file_export.from_source_config(cfg("file_export", path=str(export)), s)
+    assert err.value.code == "definition_invalid"
+
+
+def test_file_export_unreadable_binds_as_unauthorized(s, export):
+    import os
+
+    from argus.contracts import CoverageState
+
+    define(s, "def-1", FILE_DEF)
+    export.chmod(0)
+    if os.access(export, os.R_OK):
+        pytest.skip("running with privileges that bypass file permissions")
+    for stage in (False, True):
+        a = file_export.from_source_config(cfg("file_export", path=str(export)), s, run_id="run-1", stage=stage)
+        assert isinstance(a.staged, file_export.UnreadableFile) and asyncio.run(a.health()).status == "unauthorized"
+
+        async def pages(adapter=a):
+            return [p async for p in adapter.stream_pages(_request("run-1"))]
+
+        assert {c.state for p in asyncio.run(pages()) for c in p.coverage} == {CoverageState.unauthorized}
+    export.chmod(0o600)
+
+
+def test_splunk_and_rest_declared_retention_come_from_the_definition(s):
+    sp = {"mapping": MAPPING, "retention_days": 90, "search": {
+        "id": "search-1", "version": "1", "approved": True, "approved_by": "reviewer-1", "search": "index=idx1"}}
+    define(s, "def-1", sp)
+    a = splunk.from_source_config(cfg("splunk", **SPLUNK_OPTS), s)
+    assert a.retention_days == 90 and a.capabilities().retention_start is not None
+    define(s, "def-1", REST_DEF | {"retention_days": 30})
+    r = rest.from_source_config(cfg("rest"), s)
+    assert r.capabilities().retention_start is not None
+    define(s, "def-1", REST_DEF)
+    assert rest.from_source_config(cfg("rest"), s).capabilities().retention_start is None

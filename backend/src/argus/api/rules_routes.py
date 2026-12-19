@@ -10,6 +10,7 @@ are replayed on and shadow samples are visible to members of the run's case only
     POST /rules/{rule_id}/revisions/{rev}/propose          draft -> proposed (rules.write)
     POST /rules/{rule_id}/revisions/{rev}/approve          proposed -> approved_for_shadow (rules.approve, not author)
     POST /rules/{rule_id}/revisions/{rev}/replay           replay over completed runs of the user's cases
+    GET  /rules/{rule_id}/revisions/{rev}/replays          replays as counts (approvers: all; others: own cases)
     GET  /rules/{rule_id}/revisions/{rev}/replays/{id}     stored replay result (counts per day, forecast)
     GET  /rules/{rule_id}/revisions/{rev}/replays/{id}/forecast
     GET  /rules/{rule_id}/revisions/{rev}/shadow           shadow counts per day; runs and samples of the user's cases
@@ -34,6 +35,7 @@ Nothing here creates, raises or publishes an alert. Approval for limited rollout
 """
 
 import asyncio
+import json
 import sqlite3
 from typing import Annotated, Literal
 
@@ -44,7 +46,7 @@ from argus.auth import Conn, Principal, load_in_scope, require
 from argus.cases import is_member
 from argus.cases.scopes import to_scope
 from argus.contracts import Contract, ErrorEnvelope
-from argus.db import audit, list_sources
+from argus.db import audit, list_sources, now_utc, ts
 from argus.inference.errors import InferenceError, ModelRouteUnavailable
 from argus.inference.scheduler import CallContext, shared
 from argus.inference.service import Inference
@@ -218,19 +220,27 @@ def validate_rule_definition(body: RuleValidationRequest, request: Request, conn
 
 # Workflows (15D) ------------------------------------------------------------------------------------------------
 
-def _scope_visible(conn: sqlite3.Connection, user_id: str):
+def _reviews(who: Principal, reviewing: bool) -> bool:
+    """Sentinel M2: approvers are never case members (D-013). On the read and approve paths a `rules.approve`
+    holder sees a workflow's definition, hash and validation issues when its scope exists; no case content, and
+    never on the write paths (create, revise, propose stay member-only)."""
+    return reviewing and "rules.approve" in who.permissions
+
+
+def _scope_visible(conn: sqlite3.Connection, who: Principal, reviewing: bool = False):
     def visible(scope_id: str) -> bool:
         row = conn.execute("SELECT case_id FROM scopes WHERE id = ?", (scope_id,)).fetchone()
-        return row is not None and is_member(conn, row[0], user_id)
+        return row is not None and (_reviews(who, reviewing) or is_member(conn, row[0], who.user_id))
 
     return visible
 
 
-def _workflow_context(request: Request, conn: sqlite3.Connection, who: Principal, scope_id: object) -> wf.WorkflowContext:
+def _workflow_context(request: Request, conn: sqlite3.Connection, who: Principal, scope_id: object,
+                      reviewing: bool = False) -> wf.WorkflowContext:
     row = conn.execute("SELECT * FROM scopes WHERE id = ?", (scope_id,)).fetchone() if isinstance(scope_id, str) \
         else None
     scope, assignees = None, frozenset()
-    if row is not None and is_member(conn, row["case_id"], who.user_id):
+    if row is not None and (_reviews(who, reviewing) or is_member(conn, row["case_id"], who.user_id)):
         s = to_scope(row)
         scope = wf.ScopeView(status=s.status, source_ids=frozenset(s.source_ids))
         assignees = frozenset(r[0] for r in conn.execute(  # alert reviewers of the case (argus.alerts.reviewers)
@@ -247,9 +257,9 @@ def _workflow_context(request: Request, conn: sqlite3.Connection, who: Principal
                               assignees=assignees)
 
 
-def _validate_workflow(request: Request, conn: sqlite3.Connection, who: Principal,
-                       raw: dict) -> tuple[wf.WorkflowDefinition | None, list[Issue]]:
-    return wf.validate_workflow(raw, _workflow_context(request, conn, who, raw.get("scope_id")))
+def _validate_workflow(request: Request, conn: sqlite3.Connection, who: Principal, raw: dict,
+                       reviewing: bool = False) -> tuple[wf.WorkflowDefinition | None, list[Issue]]:
+    return wf.validate_workflow(raw, _workflow_context(request, conn, who, raw.get("scope_id"), reviewing))
 
 
 def _valid_workflow(request: Request, conn: sqlite3.Connection, who: Principal, raw: dict) -> wf.WorkflowDefinition:
@@ -261,13 +271,15 @@ def _valid_workflow(request: Request, conn: sqlite3.Connection, who: Principal, 
     return defn
 
 
-def _workflow_rev(conn: sqlite3.Connection, who: Principal, workflow_id: str, revision: int | None = None):
-    """Revisions (or one) of a workflow bound to a scope of the user's cases; 404 otherwise."""
+def _workflow_rev(conn: sqlite3.Connection, who: Principal, workflow_id: str, revision: int | None = None,
+                  reviewing: bool = False):
+    """Revisions (or one) of a workflow bound to a scope of the user's cases (or, reviewing, any existing scope for
+    an approver); 404 otherwise."""
     try:
         revs = wf.workflow_revisions(conn, workflow_id)
     except RuleError as e:
         raise _api(e) from None
-    if not _scope_visible(conn, who.user_id)(revs[-1].definition.scope_id):
+    if not _scope_visible(conn, who, reviewing)(revs[-1].definition.scope_id):
         audit(conn, who.user_id, "rule_workflow.read", "rule_workflow", workflow_id, "denied")
         conn.commit()
         raise ApiError(404, "not_found", "not found")
@@ -285,12 +297,12 @@ class WorkflowBody(Contract):
 
 @router.get("/rules/workflows")
 def list_workflows(conn: Conn, who: Reader) -> list[wf.WorkflowRevision]:
-    return wf.list_workflows(conn, _scope_visible(conn, who.user_id))
+    return wf.list_workflows(conn, _scope_visible(conn, who, reviewing=True))
 
 
 @router.post("/rules/workflows/validate")
 def validate_workflow(body: WorkflowBody, request: Request, conn: Conn, who: Reader) -> ValidationView:
-    defn, issues = _validate_workflow(request, conn, who, body.definition)
+    defn, issues = _validate_workflow(request, conn, who, body.definition, reviewing=True)
     return ValidationView(valid=not issues, issues=tuple(issues),
                           content_hash=wf.content_hash(defn) if defn is not None else None)
 
@@ -302,7 +314,7 @@ def create_workflow(body: WorkflowBody, request: Request, conn: Conn, who: Write
 
 @router.get("/rules/workflows/{workflow_id}")
 def workflow_revisions(workflow_id: str, conn: Conn, who: Reader) -> list[wf.WorkflowRevision]:
-    return _workflow_rev(conn, who, workflow_id)
+    return _workflow_rev(conn, who, workflow_id, reviewing=True)
 
 
 @router.post("/rules/workflows/{workflow_id}/revisions", status_code=201)
@@ -328,8 +340,8 @@ class WorkflowApprovalRequest(Contract):
 @router.post("/rules/workflows/{workflow_id}/revisions/{revision}/approve")
 def approve_workflow(workflow_id: str, revision: int, body: WorkflowApprovalRequest, request: Request, conn: Conn,
                      who: Approver) -> wf.WorkflowRevision:
-    rev = _workflow_rev(conn, who, workflow_id, revision)
-    _, issues = _validate_workflow(request, conn, who, rev.definition.model_dump(mode="json"))
+    rev = _workflow_rev(conn, who, workflow_id, revision, reviewing=True)
+    _, issues = _validate_workflow(request, conn, who, rev.definition.model_dump(mode="json"), reviewing=True)
     try:
         return wf.approve_workflow(conn, who.user_id, workflow_id, revision, body.revision_hash, issues)
     except RuleError as e:
@@ -444,6 +456,49 @@ def replay_revision(rule_id: str, revision: int, body: ReplayRequest, request: R
     replay_id = save_replay(conn, who.user_id, result, body.job_ids)
     rollout.check_replay(conn, result)  # 15C: an over-budget forecast of the active revision pauses its publisher
     return ReplayView(replay_id=replay_id, result=result)
+
+
+class ReplaySummary(Contract):
+    """One stored replay of a revision as rollout evidence: counts and forecast only, never run ids or content."""
+
+    replay_id: str
+    created_at: str
+    expires_at: str | None
+    requested_by: str  # username
+    revision_hash: str
+    current: bool  # replayed the revision's current hash (the only kind limited rollout accepts)
+    runs: int
+    examined_days: int
+    matches: int
+    would_alert: int
+    forecast: Forecast
+
+
+@router.get("/rules/{rule_id}/revisions/{revision}/replays")
+def list_replays(rule_id: str, revision: int, conn: Conn, who: Reader) -> list[ReplaySummary]:
+    """Unexpired replays of the revision, newest first. Approvers (never case members, D-013) see every replay as
+    counts so they can choose the limited-rollout evidence; others see replays over runs of their own cases."""
+    rev = _rev(conn, rule_id, revision)
+    visible = _job_visible(conn, who.user_id)
+    reviewing = "rules.approve" in who.permissions
+    rows = conn.execute(
+        "SELECT p.id, p.job_ids_json, p.result_json, p.created_at, p.expires_at, u.username FROM rule_replays p "
+        "LEFT JOIN users u ON u.id = p.requested_by WHERE p.rule_id = ? AND p.revision = ? "
+        "AND (p.expires_at IS NULL OR p.expires_at > ?) ORDER BY p.created_at DESC, p.rowid DESC",
+        (rule_id, revision, ts(now_utc()))).fetchall()
+    out = []
+    for r in rows:
+        jobs = json.loads(r["job_ids_json"])
+        if not reviewing and not all(visible(j) for j in jobs):
+            continue
+        res = ReplayResult.model_validate_json(r["result_json"])
+        out.append(ReplaySummary(
+            replay_id=r["id"], created_at=r["created_at"], expires_at=r["expires_at"],
+            requested_by=r["username"] or "unknown", revision_hash=res.revision_hash,
+            current=res.revision_hash == rev.content_hash, runs=len(jobs),
+            examined_days=res.forecast.examined_days, matches=res.matches, would_alert=res.would_alert,
+            forecast=res.forecast))
+    return out
 
 
 def _replay(conn: sqlite3.Connection, who: Principal, rule_id: str, revision: int, replay_id: str) -> ReplayResult:

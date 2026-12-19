@@ -55,6 +55,16 @@ The subject field must be a `keyword` field (exact `terms` match).
   completed, otherwise unknown.
 - **Errors.** Reported as codes (`unauthorized`, `http_500`, `transport_error`, `egress_denied`,
   `secret_unavailable`, ...). No URL, query or response body is kept or logged.
+- **Mapping validator (04D).** A renamed or removed subject or timestamp field would make the scoped query match
+  nothing (read as zero). When an aggregate or a stream finds no record at all for its scope, the adapter calls
+  `POST <index>/_field_caps?fields=<subject>,<timestamp>[,<tenant>]&include_unmapped=true`, first over all
+  configured indices, then with an `index_filter` range on the timestamp for the request interval. A field
+  absent everywhere, or unmapped in any index holding data in the interval, fails the request with
+  `mapping_field_missing` (coverage `failed`, never zero). No index with data in the interval: the zero is true.
+  `health()` runs the unfiltered check and reports `degraded` (`mapping_field_missing: <fields>`). `_field_caps`
+  is covered by the `read` privilege; a denial is `unauthorized`. Field names only, never values.
+- **Retention.** `retention_floor` (`min` aggregation of the timestamp over the configured indices) bounds the
+  run; earlier days are `absent` / `before_retention`.
 
 ## Required read-only role
 
@@ -101,3 +111,7 @@ Run with an authorized analyst scope and record only counts and an internal repo
    returns to its prior value (Elasticsearch) or `GET _search/point_in_time/_all` (OpenSearch) shows no
    point in time left by ARGUS.
 7. Repeat on OpenSearch if the site runs both.
+8. Mapping validator: on a test index (or alias) whose documents carry the subject under another name, run a
+   test scope and confirm coverage `failed` / `mapping_field_missing` and `health()` `degraded`; compare with
+   `GET <index>/_field_caps?fields=<subject>,<timestamp>&include_unmapped=true`. Confirm the site's OpenSearch
+   version accepts `index_filter` on `_field_caps`.

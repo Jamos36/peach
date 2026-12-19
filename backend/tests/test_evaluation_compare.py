@@ -14,6 +14,7 @@ from argus.evaluation import compare_configs as cc
 from argus.evaluation import pilot
 
 D0 = datetime(2026, 1, 1, tzinfo=UTC)
+KEY = bytes(range(32))  # operator record key (test value)
 
 
 def t(day: int) -> datetime:
@@ -21,12 +22,12 @@ def t(day: int) -> datetime:
 
 
 def w(rank: int, subject: str, start: int, end: int) -> cc.Window:
-    return cc.Window(rank=rank, subject=cc.subject_hash(subject), start=t(start), end=t(end))
+    return cc.Window(rank=rank, subject=cc.subject_hash(subject, KEY), start=t(start), end=t(end))
 
 
 def scope(label, periods=(), windows=(), measured=None, case=1, family=None) -> cc.Scope:
     return cc.Scope(case=case, label=label, family=family,
-                    periods=[(t(s), t(e), frozenset(cc.subject_hash(x) for x in subj)) for s, e, subj in periods],
+                    periods=[(t(s), t(e), frozenset(cc.subject_hash(x, KEY) for x in subj)) for s, e, subj in periods],
                     windows=list(windows), measured_minutes=measured)
 
 
@@ -44,7 +45,7 @@ def test_relevance_uses_tolerance_and_optional_subjects():
     assert not cc.relevant(w(1, "subj-a", 12, 13), [period], 0)  # half-open: touching is not overlapping
     assert cc.relevant(w(1, "subj-a", 12, 13), [period], 1)  # each window is widened by the tolerance
     assert not cc.relevant(w(1, "subj-a", 13, 14), [period], 1)
-    scoped = (t(10), t(12), frozenset({cc.subject_hash("subj-b")}))
+    scoped = (t(10), t(12), frozenset({cc.subject_hash("subj-b", KEY)}))
     assert not cc.relevant(w(1, "subj-a", 10, 11), [scoped], 0)
     assert cc.relevant(w(1, "subj-b", 10, 11), [scoped], 0)
 
@@ -103,7 +104,8 @@ def inp(cases, tuning=None, **kw) -> cc.ComparisonInput:
     body = {"comparison_ref": "cmp-1", "selection_description": "description-1",
             "tuning": tuning or {"families": [], "periods": []}, "cases": cases,
             "configurations": [{"label": "cfg-a", "collection_file": "/nonexistent/a.json"}],
-            "budget": {"kind": "top_k_per_case", "k": 2}, "tolerance_days": 0, **kw}
+            "budget": {"kind": "top_k_per_case", "k": 2}, "tolerance_days": 0,
+            "record_key_file": "/nonexistent/record.key", **kw}
     return cc.ComparisonInput.model_validate(body)
 
 
@@ -160,8 +162,14 @@ def env(tmp_path):
     return e
 
 
+def key_file(directory: Path) -> Path:
+    path = directory / "record.key"
+    path.write_bytes(KEY)
+    return path
+
+
 def spec(e, tmp_path, analytics=ANALYTICS) -> cc.CollectSpec:
-    return cc.CollectSpec.model_validate({
+    return cc.CollectSpec.model_validate({"record_key_file": str(key_file(tmp_path)),
         "label": "cfg-a", "analytics_file": str(envelope(tmp_path / "analytics.json", analytics)),
         "discovery_file": str(envelope(tmp_path / "discovery.json", CONFIG)), "job_ids": [e.job]})
 
@@ -172,7 +180,7 @@ def test_collection_reads_rankings_without_writes_or_model_calls(env, tmp_path):
     assert job["analytics"]["state"] == "match" and job["discovery"]["state"] == "consistent"
     assert job["candidates"]["state"] == "available"
     assert [x["rank"] for x in job["candidates"]["windows"]] == [1, 2]
-    assert job["candidates"]["windows"][0]["subject"] == cc.subject_hash("subj-a")
+    assert job["candidates"]["windows"][0]["subject"] == cc.subject_hash("subj-a", KEY)
     assert "subj-a" not in json.dumps(rec)
     assert rec["configuration"]["discovery"]["config_hash"] and rec["deployment"]["app_version"]
     assert all(m == "GET" for m, _ in env.seen)
@@ -201,13 +209,13 @@ def test_unapproved_configuration_files_are_refused(env, tmp_path):
 def collection(label: str, windows: dict[str, list], analytics="match", usage=None) -> dict:
     jobs = {job: {"analytics": {"state": analytics}, "discovery": {"state": "consistent"},
                   "candidates": {"state": "available", "windows": [
-                      {"rank": r, "subject": cc.subject_hash(s), "start": t(a).isoformat(), "end": t(b).isoformat(),
+                      {"rank": r, "subject": cc.subject_hash(s, KEY), "start": t(a).isoformat(), "end": t(b).isoformat(),
                        "gap_days": 0} for r, s, a, b in ws]},
                   "usage": usage if usage is not None else {"input_tokens": 1, "output_tokens": 1, "requests": 1,
                                                             "unmeasured_requests": 0},
                   "reconciliation": {"state": "complete", "subject_days": 10, "omitted_subject_days": 0}}
             for job, ws in windows.items()}
-    return {"kind": "argus.config_collection", "configuration": {"label": label, "analytics": {"config_hash": "h-a"},
+    return {"kind": "argus.config_collection", "record_key_id": cc.key_id(KEY), "configuration": {"label": label, "analytics": {"config_hash": "h-a"},
                                                                   "discovery": {"config_hash": "h-" + label},
                                                                   "rules": []},
             "deployment": {"app_version": "0.0.0", "contracts": {}}, "jobs": jobs}
@@ -236,7 +244,7 @@ def test_comparison_record_states_denominators_and_sample_only(tmp_path):
     log = [cc.ReviewLogEntry(case_ref="case-2", configuration="cfg-a", started_at=t(40),
                              ended_at=t(40) + timedelta(minutes=12))]
     rec = cc.compare(cfg, {lbl: json.loads(files[n].read_text()) for lbl, n in (("cfg-a", "a"), ("cfg-b", "b"))},
-                     log)
+                     log, key=KEY)
 
     assert rec["label_counts"]["held_out"] == {"fam-x": {"positive": 1}, "fam-new": {"positive": 1},
                                                "(none)": {"unknown": 1}}
@@ -259,7 +267,7 @@ def test_comparison_record_states_denominators_and_sample_only(tmp_path):
     for secret in ("case-2", "adj-2", "subj-a"):
         assert secret not in md and secret not in json.dumps(rec)
 
-    body = json.loads(cfg.model_dump_json())
+    body = {**json.loads(cfg.model_dump_json()), "record_key_file": str(key_file(store_dir))}
     (store_dir / "cmp.json").write_text(json.dumps(body))
     assert cc.main(["compare", "--input", str(store_dir / "cmp.json"), "--out", str(store_dir / "out")]) == 0
     written = json.loads((store_dir / "out" / "cmp-1.comparison.json").read_text())
@@ -289,3 +297,22 @@ def test_cli_reports_invalid_fields_without_values(tmp_path, capsys):
 def test_harness_never_writes_or_requests_a_model_review():
     src = Path(cc.__file__).read_text()
     assert "/review" not in src and ".post(" not in src
+
+
+def test_subject_digests_are_keyed_with_the_operator_record_key(env, tmp_path):
+    """L4: subject digests are HMACs under an operator key (not a plain SHA-256 anyone can test guesses against);
+    a comparison refuses collections made under another key and keys that are too short."""
+    import hashlib
+
+    digest = cc.subject_hash("subj-a", KEY)
+    assert digest != cc.subject_hash("subj-a", bytes(32)) and len(digest) >= 32
+    assert hashlib.sha256(b"subj-a").hexdigest()[:16] not in digest
+    rec = cc.collect(cc.collect_api(env.c, env.h["user-a"]), spec(env, tmp_path))
+    assert rec["record_key_id"] == cc.key_id(KEY) and KEY.hex() not in json.dumps(rec)
+    other = {**collection("cfg-a", {"job-1": []}), "record_key_id": cc.key_id(bytes(32))}
+    with pytest.raises(pilot.HarnessError, match="record_key_mismatch"):
+        cc.compare(inp([case(1, "held_out", "fam-x")]), {"cfg-a": other}, key=KEY)
+    short = tmp_path / "short.key"
+    short.write_bytes(b"k" * 16)
+    with pytest.raises(pilot.HarnessError, match="record_key_too_short"):
+        cc.record_key(short)

@@ -6,7 +6,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
-  binsOf, breadcrumbs, combine, coveredShare, DAY, HOUR, levelFor, liveCells, MINUTE, SECOND, summaryCell, type Cell,
+  axisLabel, axisTicks, binsOf, breadcrumbs, combine, coveredShare, DAY, HOUR, levelFor, liveCells, MINUTE, SECOND, summaryCell, type Cell,
 } from "../pages/timeline/lod";
 import { MemoryRouter } from "react-router";
 import { App } from "../App";
@@ -174,6 +174,26 @@ async function openExplorer() {
 }
 const cellAt = (root: HTMLElement, start: string) => root.querySelector(`[data-track="source:src-1"] [data-start="${start}"]`) as SVGGElement | null;
 const resolution = () => screen.getAllByRole("status").find((e) => e.classList.contains("ex-resolution"))!;
+
+describe("time axis labels (browser e2e finding: hour ticks overlapped)", () => {
+  const T = Date.UTC(2026, 0, 1);
+  it("labels sub-day ticks by time of day only; the breadcrumb carries the date", () => {
+    expect(axisLabel({ start: T + 9 * HOUR, end: T + 10 * HOUR }, "hour")).toBe("09:00");
+    expect(axisLabel({ start: T + 9 * HOUR + 5 * MINUTE, end: T + 9 * HOUR + 6 * MINUTE }, "minute")).toBe("09:05");
+    expect(axisLabel({ start: T + 7 * SECOND, end: T + 8 * SECOND }, "second")).toBe("00:00:07");
+    expect(axisLabel({ start: T, end: T + DAY }, "day")).toBe("2026-01-01");
+  });
+
+  it("keeps few enough ticks that labels never overlap within the plot width", () => {
+    for (const [level, size, n] of [["hour", HOUR, 24], ["day", DAY, 31], ["minute", MINUTE, 60], ["second", SECOND, 60]] as const) {
+      const bins = Array.from({ length: n }, (_, i) => ({ start: T + i * size, end: T + (i + 1) * size }));
+      const ticks = axisTicks(bins, level, 840);
+      expect(ticks[0]).toEqual(bins[0]);
+      const slot = 840 / n * (ticks.length > 1 ? (bins.indexOf(ticks[1]!) - bins.indexOf(ticks[0]!)) : n);
+      expect(slot).toBeGreaterThanOrEqual(axisLabel(bins[0]!, level).length * 6.6 + 8);
+    }
+  });
+});
 
 describe("explorer levels of detail", () => {
   it("zooms from years to hours by drill-down, requesting only the visible window at each level", async () => {

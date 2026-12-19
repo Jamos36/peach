@@ -146,9 +146,9 @@ class Script:
 
 
 class ScriptedInference(Inference):
-    def __init__(self, script: Script, data_classes=("event_fields", "command_text")):
+    def __init__(self, script: Script, data_classes=("event_fields", "command_text"), task="discovery.context"):
         provider = ModelProvider(id="prov-1", kind="openai_compatible", base_url="http://llm-a.internal",
-                                 assignments={"discovery.context": "m-1"}, allowed_data_classes=data_classes)
+                                 assignments={task: "m-1"}, allowed_data_classes=data_classes)
         super().__init__(Settings(), [provider])
         self.script, self.opened = script, 0
 
@@ -516,3 +516,43 @@ def test_subject_filter_inside_scope_works_on_every_source():
                      call("get_events", **{**ALL, "source_id": "src-2"}, subject="subj-a")], [final([])])
     draft = run(script, scope)
     assert draft.events_retrieved == 2 and not draft.scope_violations
+
+
+def test_challenge_sees_the_drafting_sessions_pseudonyms_and_redacted_claim_text():
+    """L5: pseudonyms are keyed per run, so a claim drafted in one session reads the same in the challenge session;
+    M7: analyst-editable claim text is redacted (invisible characters first) and declared free_text_content."""
+    import re
+
+    from argus.contracts import Claim
+    from argus.inference.redact import Redactor
+    from argus.inference.scoped import challenge
+
+    key = b"k" * 32
+    scope = EvidenceScope("run-1", ("subj-a",), SCOPE_IV, {"src-1": ScopedSource(FakeAdapter([leaky_event()]),
+                                                                                  ("alias-real-1",))},
+                          pseudonym_key=key)
+    script = Script([call("get_events", **ALL)], [final([observed("ev-1")])])
+    draft = run(script, scope)
+    page = returns_from(script)[0]["events"][0]
+    token = re.search(r"ip-[0-9a-f]{8}", page["resource"]).group(0)
+    user_token = Redactor([], max_chars=50, key=key).pseudonym("CORP\\otheruser")
+    assert user_token in page["resource"]
+    zwsp = "\u200b"
+    claims = (Claim(text=f"{token} seen; CORP\\otheruser used pass{zwsp}word={SECRETS[0]}",
+                    event_refs=draft.event_refs),)
+
+    verdict = {"verdicts": [{"claim": 1, "verdict": "unresolved"}], "uncertainty": "unc-1"}
+    chal = Script([ToolCallPart(tool_name="final_result", args=verdict)])
+    inf = ScriptedInference(chal, data_classes=("event_fields", "free_text_content"),
+                            task="discovery.challenge")
+    asyncio.run(challenge(inf, scope, claims, "question-1", limits()))
+    seen = chal.text()
+    assert token in seen  # the drafting session's pseudonym means the same value here
+    assert user_token in seen  # the analyst's identifier gets the run's pseudonym, not a fresh ordinal
+    assert "otheruser" not in seen and SECRETS[0] not in seen and zwsp not in seen
+
+    blocked = Script([ToolCallPart(tool_name="final_result", args=verdict)])
+    refused = ScriptedInference(blocked, data_classes=("event_fields",), task="discovery.challenge")
+    with pytest.raises(DataClassNotAllowed):
+        asyncio.run(challenge(refused, scope, claims, "question-1", limits()))
+    assert blocked.seen == []  # refused before any model I/O

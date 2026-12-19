@@ -6,6 +6,13 @@ Ordering is (timestamp, tiebreaker): `_shard_doc` inside an Elasticsearch point 
 configured unique keyword field. Pages follow `search_after`. A PIT is a snapshot with an explicit keep-alive:
 its expiry is reported as `cursor_expired` with truncated coverage, never a silent restart. PITs are deleted
 when a stream finishes and on cancel.
+
+Mapping validation (04D): a renamed or removed subject or timestamp field makes the scoped query match nothing,
+which would read as zero activity. Whenever an aggregate or a stream finds no record at all for the request,
+`_field_caps` (fields: subject, timestamp and tenant when mapped; include_unmapped) is asked over the configured
+indices and over the indices holding data in the request interval (index_filter); a field absent there, or
+unmapped in any of them, fails the request with `mapping_field_missing` (coverage failed, never zero). The health
+test runs the same check over all configured indices. Field names only; no record values are read.
 """
 
 import hashlib
@@ -30,6 +37,7 @@ from argus.contracts import (
     EvidenceResult,
     EvidenceStatus,
     HealthStatus,
+    Interval,
     Notice,
     Page,
     PageCounts,
@@ -60,6 +68,7 @@ from ..common import (
 ADAPTER = "elastic"
 ADAPTER_VERSION = "0.1.0"
 _EXPIRED = frozenset({"search_context_missing_exception"})
+MAPPING_FIELD_MISSING = "mapping_field_missing"
 _INDEX = re.compile(r"^[a-z0-9.][a-z0-9._*+-]*$")
 # First versions with PIT usable for search_after: ES 7.12 (_shard_doc tiebreaker), OpenSearch 2.4.
 _PIT_SINCE = {"elasticsearch": (7, 12), "opensearch": (2, 4)}
@@ -128,9 +137,13 @@ class ElasticAdapter:
             async with self._client() as client:
                 self._pit = None
                 await self._probe(client)
+                missing = await self.missing_fields(client, None)
         except SourceError as e:
             status = HealthStatus.unauthorized if e.code == "unauthorized" else HealthStatus.unavailable
             return SourceHealth(source_id=self.source.id, status=status, checked_at=now, reason=e.code)
+        if missing:
+            return SourceHealth(source_id=self.source.id, status=HealthStatus.degraded, checked_at=now,
+                                reason=f"{MAPPING_FIELD_MISSING}: {', '.join(missing)}")
         return SourceHealth(source_id=self.source.id, status=HealthStatus.ok, checked_at=now,
                             last_success_at=now)
 
@@ -183,6 +196,11 @@ class ElasticAdapter:
                 else:
                     truncated = True
                     notices.append(Notice(code="max_bucket_pages", message="bucket page limit reached"))
+                if not truncated and not counts and (missing := await self.missing_fields(client, request.interval)):
+                    raise _FieldsMissing(missing)
+        except _FieldsMissing as e:
+            return AggregateResult(buckets=(), coverage=coverage(request, CoverageState.failed, MAPPING_FIELD_MISSING),
+                                   truncated=False, warnings=(e.notice(),))
         except SourceError as e:
             state = CoverageState.unauthorized if e.code == "unauthorized" else CoverageState.failed
             return AggregateResult(buckets=(), coverage=coverage(request, state, e.code), truncated=False,
@@ -288,6 +306,20 @@ class ElasticAdapter:
                 budget_hit = more and limit is not None and st["emitted"] >= limit
                 done = not more or budget_hit
                 warnings = _page_notices(body if first else None, rejected, excluded, st["partial"] if done else None)
+                if done and not budget_hit and not counts and not page:
+                    try:  # nothing at all for the scope: a renamed filter field must not read as zero
+                        missing = await self.missing_fields(client, request.interval)
+                    except SourceError as e:
+                        yield _failed(request, e, None, None)
+                        return
+                    if missing:
+                        if st["pit"]:
+                            await self._close_pit(client, st["pit"])
+                            self._pits.get(run, set()).discard(st["pit"])
+                        yield Page(events=(), counts=PageCounts(returned=0), truncated=False, resumable=False,
+                                   coverage=coverage(request, CoverageState.failed, MAPPING_FIELD_MISSING),
+                                   warnings=(_FieldsMissing(missing).notice(),))
+                        return
                 if done and st["pit"]:
                     if not await self._close_pit(client, st["pit"]):
                         warnings += (Notice(code="snapshot_cleanup_failed",
@@ -344,6 +376,26 @@ class ElasticAdapter:
                         await self._close_pit(client, pit)
             except SourceError:
                 pass  # unreleased PITs expire at their keep-alive
+
+    async def missing_fields(self, client: httpx.AsyncClient, interval: Interval | None) -> tuple[str, ...]:
+        """Mapped filter fields (subject, timestamp, tenant) the configured indices lack, by `_field_caps`
+        (include_unmapped): absent from every index, or, with `interval`, unmapped in any index holding data in
+        it (index_filter on the timestamp range; no such index: nothing to check). Raises SourceError."""
+        m = self.mapping
+        wanted = [m.subject_field, m.timestamp_field] + ([m.fields["tenant"]] if "tenant" in m.fields else [])
+        params = {"fields": ",".join(wanted), "include_unmapped": "true"}
+        path = f"/{self.opts.index}/_field_caps"
+        res = await request_json(client, "POST", path, params=params, json={})
+        missing = [f for f in wanted if not _mapped_somewhere((res.get("fields") or {}).get(f))]
+        if missing or interval is None:
+            return tuple(missing)
+        rng = {"gte": _iso(interval.start), "lt": _iso(interval.end), "format": "strict_date_optional_time"}
+        res = await request_json(client, "POST", path, params=params,
+                                 json={"index_filter": {"range": {m.timestamp_field: rng}}})
+        if not res.get("indices"):
+            return ()  # no index holds records in the interval: an examined zero is true
+        caps = res.get("fields") or {}
+        return tuple(f for f in wanted if not _mapped_everywhere(caps.get(f)))
 
     # --- internals --------------------------------------------------------------------------------
 
@@ -466,6 +518,24 @@ class ElasticAdapter:
         if budget_hit:
             return coverage(request, CoverageState.truncated, "request budget max_rows reached", counts)
         return coverage(request, CoverageState.examined, per_subject=counts)
+
+
+class _FieldsMissing(Exception):
+    def __init__(self, fields: tuple[str, ...]):
+        super().__init__(MAPPING_FIELD_MISSING)
+        self.fields = fields
+
+    def notice(self) -> Notice:
+        return Notice(code=MAPPING_FIELD_MISSING,
+                      message=f"mapped fields missing in the source indices: {', '.join(self.fields)}")
+
+
+def _mapped_somewhere(caps: object) -> bool:
+    return isinstance(caps, dict) and any(t != "unmapped" for t in caps)
+
+
+def _mapped_everywhere(caps: object) -> bool:
+    return _mapped_somewhere(caps) and "unmapped" not in caps
 
 
 def _failed(request: SourceRequest, e: SourceError, cursor: str | None, expires: datetime | None) -> Page:

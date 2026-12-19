@@ -28,6 +28,7 @@ setting widens access when missing, and no code path falls back to a weaker mode
 | `ARGUS_LOGIN_MAX_FAILURES_USER` / `_CLIENT` | `5` / `20` | Engineering safety values; past them `login_throttled` (429, `Retry-After`). |
 | `ARGUS_LOGIN_LOCKOUT_SECONDS` / `_MAX_SECONDS` | `1` / `900` | Lock starts at 1 s, doubles per failure, capped at 15 min. |
 | `ARGUS_LOGIN_HASH_CONCURRENCY` | `4` | Concurrent scrypt verifications; excess logins wait 5 s then `login_throttled`. |
+| `ARGUS_MAX_REQUEST_BYTES` | `2097152` (2 MiB) | Engineering safety value, not site policy. Request bodies over it (declared `Content-Length` or bytes streamed) answer 413 `payload_too_large` before parsing or authentication. External alert intake keeps its own 64 KiB cap. Also set the reverse proxy's body limit at or below this value (nginx `client_max_body_size 2m;`, HAProxy `http-request deny deny_status 413 if { req.body_size gt 2097152 }` with `option http-buffer-request`) so oversized uploads stop at the edge. |
 | `ARGUS_ALERTS_PRODUCTION_ENABLED` | `false` (compose sets it explicitly) | D-014: production alerts refused (`production_publication_disabled`, 403, audited). Owner decision to change. |
 | `ARGUS_ENABLED_MODULES` | `[]` | Optional modules off; their routes answer `capability_unavailable` / `module_unavailable` (424). |
 | `ARGUS_SCRATCH_QUOTA_BYTES` / `_TOTAL_BYTES` | unset (compose requires them) | Jobs needing scratch pause with `scratch_quota_unset`. |
@@ -127,7 +128,8 @@ Current state (P-005): **local accounts are the only authentication adapter.** T
 protocol (e.g. OIDC, SAML, Kerberos, LDAP) is an open site decision; no enterprise adapter exists and nothing needs
 to be configured to disable one.
 
-- Accounts: created by an admin (`POST /api/v1/admin/users`); passwords 12-256 characters, scrypt-hashed. The
+- Accounts: created by an admin (`POST /api/v1/admin/users`) with a one-time password the user must change before
+  any other request; passwords 12-256 characters, scrypt-hashed. The
   first admin comes from first-run setup (deploy.md section 3): loopback client plus the one-time setup token.
   Admins list accounts, change roles (D-013), set one-time passwords (the user must change it before any other
   request), disable/enable accounts and end sessions (operator guide section 6). A disabled account's sessions end
@@ -228,6 +230,7 @@ include URLs, secret values or source responses.
 | `invalid_credentials` (401) | Wrong username or password, or a disabled account (same answer for all). | Admin resets the password or enables the account if needed. |
 | `password_change_required` (403) | Signed in with a one-time password after an admin reset. | Choose a new password (`POST /api/v1/auth/password`). |
 | `last_admin` / `cannot_disable_self` (409) | Would leave no active admin, or an admin disabling itself. | Use another admin account. |
+| `payload_too_large` (413) | Request body over `ARGUS_MAX_REQUEST_BYTES` (64 KiB for external alerts). | API bodies are small JSON; report and framework imports name a supply-directory path instead of uploading. |
 | `login_throttled` (429) | Too many failures for the user or client. | Wait `Retry-After`; behind a proxy check `FORWARDED_ALLOW_IPS`. |
 | `forbidden` (403, `detail.permission`) | Role lacks the permission. | Grant the right role (section 6) if the request is legitimate. |
 | `not_found` (404) | Object missing **or** outside the caller's cases. | Check case membership; audit shows `denied` vs `missing`. |

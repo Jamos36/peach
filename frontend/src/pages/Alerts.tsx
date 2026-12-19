@@ -51,7 +51,18 @@ export function AlertsPage() {
   const [filters, setFilters] = useState<QueueFilters>({});
   const fetchQueue = useCallback((s: AbortSignal) => alertsApi.queue(filters, s), [filters]);
   const [queue, reload] = useLoad(fetchQueue);
-  const [cases] = useLoad(useCallback((s: AbortSignal) => api.cases(s), []));
+  // The case list needs cases.read; a reviewer-only account names the cases of its queue by id instead (21B).
+  const canReadCases = useCan("cases.read");
+  const [cases] = useLoad(useCallback((s: AbortSignal) => (canReadCases ? api.cases(s) : Promise.resolve([])), [canReadCases]));
+  const [seenCases, setSeenCases] = useState<string[]>([]);
+  useEffect(() => {
+    if (canReadCases || queue.state !== "ok") return;
+    const ids = queue.value.groups.flatMap((g) => g.alerts.map((a) => a.case_id));
+    setSeenCases((prev) => (ids.every((c) => prev.includes(c)) ? prev : [...new Set([...prev, ...ids])].sort()));
+  }, [canReadCases, queue]);
+  const caseOptions = canReadCases
+    ? (cases.state === "ok" ? cases.value.map((c) => ({ id: c.case_id, label: c.title })) : [])
+    : seenCases.map((c) => ({ id: c, label: c }));
   const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
   const [openAlert, setOpenAlert] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -85,7 +96,7 @@ export function AlertsPage() {
         <label htmlFor={`${ids}-case`}>Case</label>
         <select id={`${ids}-case`} value={filters.case_id ?? ""} onChange={(e) => setFilter({ case_id: e.target.value || undefined })}>
           <option value="">All my cases</option>
-          {cases.state === "ok" && cases.value.map((c) => <option key={c.case_id} value={c.case_id}>{c.title}</option>)}
+          {caseOptions.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
         </select>
         <label htmlFor={`${ids}-status`}>Status</label>
         <select id={`${ids}-status`} value={filters.status?.[0] ?? ""}
@@ -220,6 +231,9 @@ function AlertRows({ alert: a, chosen, expanded, onChoose, onExpand, onChanged }
 }
 
 function AlertDetail({ alert: a, onChanged }: { alert: Alert; onChanged: () => void }) {
+  // Links only where the account can open the page (a reviewer-only account reads alerts, not case content).
+  const canReadCase = useCan("cases.read");
+  const canReadRun = useCan("investigations.read");
   const [evidence, retry] = useLoad(useCallback((s: AbortSignal) => alertsApi.evidence(a.alert_id, s), [a.alert_id]));
   return (
     <section className="alert-detail" aria-label={`Alert ${a.alert_id}`}>
@@ -230,9 +244,10 @@ function AlertDetail({ alert: a, onChanged }: { alert: Alert; onChanged: () => v
         <dt>Basis</dt>
         <dd>
           {a.finding_id
-            ? <Link to={`/findings/${encodeURIComponent(a.finding_id)}`}>Finding {a.finding_id}, version {a.finding_version}</Link>
-            : "Events selected in the investigation"}{" "}
-          (<Link to={`/investigations/${encodeURIComponent(a.job_id)}`}>open the investigation</Link>)
+            ? (canReadCase ? <Link to={`/findings/${encodeURIComponent(a.finding_id)}`}>Finding {a.finding_id}, version {a.finding_version}</Link>
+              : <>Finding {a.finding_id}, version {a.finding_version}</>)
+            : "Events selected in the investigation"}
+          {canReadRun && <>{" "}(<Link to={`/investigations/${encodeURIComponent(a.job_id)}`}>open the investigation</Link>)</>}
         </dd>
         <dt>Updated</dt><dd>{formatUtc(a.updated_at)}</dd>
       </dl>

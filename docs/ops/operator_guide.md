@@ -137,6 +137,8 @@ Account lifecycle (admin, Settings > Users or the API; every change is audited, 
 
 | Action | API | Effect |
 |---|---|---|
+| Create account | `POST /api/v1/admin/users` `{"username", "password": "<one-time>", "roles": [...]}` | The password is one-time: the user must choose a new one before any other request (`403 password_change_required`). Hand it over out of band. |
+| Reassign a case owner | `POST /api/v1/admin/cases/{id}/owner` `{"user_id"}` | Only to an analyst who is already a member of the case (`409 not_a_member`, `422 not_eligible`); the admin sees owner metadata only. A case whose analyst members have all left needs a recovery decision outside the API (residual_risks.md). |
 | List accounts | `GET /api/v1/admin/users` | Username, roles, created, disabled, must-change flag, active session count. No hashes or tokens. |
 | Change roles | `PUT /api/v1/admin/users/{id}/roles` `{"roles": [...]}` | D-013 combinations (`422 role_conflict`); effective on the account's next request. |
 | Reset password | `POST /api/v1/admin/users/{id}/password` `{"password": "<one-time>"}` | Sessions end; the user signs in with the one-time password and must choose a new one (`POST /api/v1/auth/password`) before any other request (`403 password_change_required`). Hand the one-time password over out of band. |
@@ -156,9 +158,9 @@ Admins configure sources; analysts use them only inside approved scopes.
 
    | Kind | Definition model | Notes |
    |---|---|---|
-   | `file_export` | `argus.adapters.file_export.factory.FileExportDefinition` (`format`, `mapping`, `bounds`) | `options.path` must resolve (symlinks followed) to a regular file inside `ARGUS_IMPORT_DIR` (`import_dir_unset`, `path_outside_import_dir` otherwise). |
+   | `file_export` | `argus.adapters.file_export.factory.FileExportDefinition` (`format`, `mapping`, `bounds`, optional `covered_from` / `covered_to`: the UTC period the export job covers) | `options.path` must resolve (symlinks followed) to a regular file inside `ARGUS_IMPORT_DIR` (`import_dir_unset`, `path_outside_import_dir` otherwise); it is opened once without following a final symlink and checked again inside the directory. Declare the covered period: days outside it are `absent` (`outside_export_period`); undeclared, they read as zero. An export the service account cannot read is `unauthorized`. |
    | `elastic` | `argus.adapters.elastic.factory.ElasticDefinition` (`mapping`) | `docs/sources/elastic.md` |
-   | `splunk` | `argus.adapters.splunk.factory.SplunkDefinition` (`mapping`, `search`) | `docs/sources/splunk.md` |
+   | `splunk` | `argus.adapters.splunk.factory.SplunkDefinition` (`mapping`, `search`, optional `retention_days`) | `docs/sources/splunk.md` |
    | `sql` | `argus.adapters.sql.view.ApprovedView` | Driver must be in the image; `docs/sources/sql.md` |
    | `rest` | `argus.adapters.rest.config.RestConnector` (carries its own `approved`/`approved_by`) | `docs/sources/rest.md` |
 
@@ -291,8 +293,14 @@ Configured in Settings > Models or `PUT /api/v1/settings/models/{id}` (admin), m
   `rules.proposal`; `discovery.embedding` has no client and stays unavailable. `/inference/status` lists every
   task in `argus.inference.config.KNOWN_TASKS` (all of the above) plus any other assigned task.
 - **Data classes**: `allowed_data_classes` lists what the site approved sending to this provider. Requests declare:
-  `metadata` (plan), `event_fields` (review, challenge, narrative, ask, mapping), `command_text` (command summary,
-  and sessions that include command text), `rule_request` (rule proposals). A request with any class the route is
+  `metadata` (plan, ask, mapping), `event_fields` (review, challenge, narrative, ask, mapping), `command_text`
+  (command summary, mapping requests with command facts such as shapes and flags, and sessions that include command
+  text), `identity` (plan: subject ids and the case title), `free_text_content` (analyst-written text: the plan
+  request and case title, the ask question, challenged claim texts), `rule_request` (rule proposals). Per task:
+  `assistant.plan` = metadata, identity, free_text_content; `assistant.ask` = metadata, event_fields,
+  free_text_content; `discovery.challenge` = event_fields, free_text_content; `detection.mapping` = metadata,
+  event_fields (+ command_text with command facts). Analyst text is redacted like record text before it is sent
+  (control and format characters stripped first, then secrets; other identifiers get the run's pseudonyms). A request with any class the route is
   not approved for is refused before any I/O (`data_class_not_allowed`). Which classes each route may carry is a
   **site decision**.
 - **Fallback**: `fallback_for` names this provider as the explicitly approved fallback for a task. Used only after

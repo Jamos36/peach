@@ -154,6 +154,12 @@ def test_admin_creates_users_with_roles(world):
     assert c.post("/api/v1/admin/users", json=body, headers=world["h"]["a"]).status_code == 403
     r = c.post("/api/v1/admin/users", json=body, headers=world["h"]["admin"])
     assert r.status_code == 201 and r.json()["roles"] == ["alert_reviewer"]
+    # Sentinel L1: the admin chose this password, so it is one-time: the user must replace it before anything else
+    assert r.json()["must_change_password"] is True
+    login = c.post("/api/v1/auth/login", json={"username": "user-d", "password": PW})
+    assert login.status_code == 200 and login.json()["user"]["must_change_password"] is True
+    blocked = c.get("/api/v1/cases", headers={"Authorization": f"Bearer {login.json()['token']}"})
+    assert (blocked.status_code, blocked.json()["code"]) == (403, "password_change_required")
     bad = c.post("/api/v1/admin/users", json={**body, "username": "user-e", "roles": ["root"]},
                  headers=world["h"]["admin"])
     assert bad.status_code == 422

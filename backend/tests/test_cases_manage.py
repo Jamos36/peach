@@ -186,6 +186,12 @@ def test_admin_assigns_an_owner_without_case_content(env):
     assert env.c.get(f"{API}/admin/cases", headers=env.h["user-a"]).status_code == 403
     r = env.c.post(f"{API}/admin/cases/{env.case}/owner", json={"user_id": env.approver}, headers=env.h["admin-1"])
     assert r.json()["code"] == "not_eligible"
+    # Sentinel L1: only an existing analyst member can be made owner; an admin cannot hand case content to an
+    # account of their choosing
+    r = env.c.post(f"{API}/admin/cases/{env.case}/owner", json={"user_id": env.b}, headers=env.h["admin-1"])
+    assert r.status_code == 409 and r.json()["code"] == "not_a_member"
+    assert detail(env, "user-b").status_code == 404
+    env.c.post(f"{API}/cases/{env.case}/members", json={"user_id": env.b}, headers=env.h["user-a"])
     r = env.c.post(f"{API}/admin/cases/{env.case}/owner", json={"user_id": env.b}, headers=env.h["admin-1"])
     assert r.status_code == 200 and r.json()["owner_id"] == env.b and r.json()["members"] == 2
     assert detail(env, "user-b").json()["history"][-1]["detail"] == "admin_assignment"

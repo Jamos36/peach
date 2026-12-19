@@ -117,6 +117,9 @@ class RestConnector(Contract):
     rate_limit: RateLimit
     timeouts: Timeouts
     retry: RetryPolicy
+    # Retention the API owner documents (days of history kept). Days before now - retention_days are `absent`
+    # (before_retention), never zero; unset: retention unknown, nothing marked absent (04D).
+    retention_days: PositiveInt | None = None
 
     @field_validator("health_path", "events_path", "capabilities_path")
     @classmethod

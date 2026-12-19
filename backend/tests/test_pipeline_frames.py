@@ -155,3 +155,25 @@ def test_duckdb_temp_over_quota_is_a_scratch_quota_stop(tmp_path, monkeypatch):
     with pytest.raises(ScratchQuotaExceeded) as e:
         _spilled(tmp_path, quota=10_000_000, used=4_000_000).summarize()
     assert (e.value.limit, e.value.scope) == (10_000_000, "job")
+
+
+def test_duckdb_temp_cap_is_the_smaller_of_job_and_total_headroom(tmp_path, monkeypatch):
+    """Security review: the cap also honours what other jobs left of the total scratch quota."""
+    rec = _RecordingDuckDB(buffer_mod.duckdb.connect)
+    monkeypatch.setattr(buffer_mod.duckdb, "connect", rec)
+    frames = _frames(2, 50)
+    buf = WindowBuffer(tmp_path / "spill", frames[0].estimated_size() + 1, lambda: 4_000_000, quota_bytes=10_000_000,
+                       headroom=lambda: (1_500_000, 20_000_000, "total"))
+    for f in frames:
+        buf.add(f)
+    with contextlib.suppress(JobPaused):
+        buf.summarize()
+    assert "SET max_temp_directory_size = '1500000B'" in rec.sql
+    monkeypatch.setattr(buffer_mod.duckdb, "connect", _RecordingDuckDB(buffer_mod.duckdb.connect, fail=True))
+    over = WindowBuffer(tmp_path / "spill2", frames[0].estimated_size() + 1, lambda: 0, quota_bytes=10_000_000,
+                        headroom=lambda: (1_500_000, 20_000_000, "total"))
+    for f in frames:
+        over.add(f)
+    with pytest.raises(ScratchQuotaExceeded) as e:
+        over.summarize()
+    assert (e.value.limit, e.value.scope) == (20_000_000, "total")

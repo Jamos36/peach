@@ -255,7 +255,7 @@ def subject_days(job_id: str, conn: Conn, who: Reader,
 
 class SourceSpend(Contract):
     source_id: str
-    queries: int | None  # measured spent; None: this run kind does not count it per source
+    queries: int | None  # measured spent; None: no call to this source counted yet
     transfer_bytes: int | None
 
 

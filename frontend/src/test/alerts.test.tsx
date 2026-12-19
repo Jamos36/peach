@@ -126,6 +126,29 @@ describe("alert queue", () => {
     expect(sent).toEqual({ alert_ids: ["alr-1", "alr-2"], action: "status", status: "in_review" });
   });
 
+  it("offers the case filter to a reviewer-only account without reading the case list (browser e2e finding)", async () => {
+    const fn = stubQueue({ "/auth/me": { body: { user_id: "user-r", username: "rev-1", roles: ["alert_reviewer"] } },
+                           "/cases": { status: 403, body: { code: "forbidden", message: "forbidden" } } });
+    renderAt("/alerts");
+    await screen.findByRole("table");
+    const filter = within(screen.getByRole("form", { name: "Alert filters" })).getByLabelText("Case");
+    expect(await within(filter).findByRole("option", { name: "case-1" })).toBeTruthy();
+    expect(fn.mock.calls.some(([u]) => String(u).endsWith("/api/v1/cases"))).toBe(false);
+  });
+
+  it("offers a reviewer-only account no links to the finding or investigation it cannot open (browser e2e finding)", async () => {
+    stubQueue({ "/auth/me": { body: { user_id: "user-r", username: "rev-1", roles: ["alert_reviewer"] } },
+                "/alerts": { body: { ...QUEUE, groups: [{ ...QUEUE.groups[1]!, alerts: [alert("alr-2", { finding_id: "fnd-1", finding_version: 2 })] }] } },
+                "/alerts/alr-2/evidence": { body: { alert_id: "alr-2", job_id: "job-1", total: 0, offset: 0, items: [] } } });
+    renderAt("/alerts");
+    await userEvent.click(await screen.findByRole("button", { name: /Show 2026-01-04/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    const detail = await screen.findByRole("region", { name: "Alert alr-2" });
+    expect(within(detail).getByText(/Finding fnd-1, version 2/)).toBeTruthy();
+    expect(within(detail).queryByRole("link", { name: /Finding fnd-1/ })).toBeNull();
+    expect(within(detail).queryByRole("link", { name: /open the investigation/ })).toBeNull();
+  });
+
   it("hides review controls from an analyst without the alert reviewer role", async () => {
     stubQueue({ "/auth/me": { body: analystOnly } });
     renderAt("/alerts");

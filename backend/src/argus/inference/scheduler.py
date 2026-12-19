@@ -20,7 +20,8 @@ run its own event loop):
   usage is debited (further requests of the same call, measured tokens), so the long-run rate holds while a single
   call stays bounded only by its Limits. Unset rates do not limit (site decision; concurrency still applies).
 - Budget: a call with a ledger is admitted only while the job's measured spend plus the reservations of its
-  running calls is under the budget. The call's Limits are capped to the remainder (and reserved), so it cannot
+  running calls is under the budget. The call's Limits are capped to the remainder and always reserved (released
+  for its measured spend when it ends), so concurrent calls together cannot
   run past the budget by more than the last response; a call stopped by that cap or refused for a spent budget
   raises InferenceBudgetExhausted. Spend is written to `job_usage` (the worker's durable budget table) after
   every call, successful or not, and is never reset by resume. Unmeasured responses (REST routes without token
@@ -226,6 +227,7 @@ class Scheduler:
         self._providers: dict[str, _Provider] = {}
         self._calls: set[_Waiter] = set()
         self._cancelled_jobs: set[str] = set()
+        self._released: dict[str | None, int] = {}  # per job: reservations released (spend re-read guard)
         self.admitted: list[tuple[str, str | None, Priority]] = []  # (provider, job, priority) order, last 1000
 
     # Cancellation ------------------------------------------------------------------------------------------
@@ -343,8 +345,11 @@ class Scheduler:
             p.rotation.remove(w.call.job_id)  # served: to the back of the rotation
             if any(o.call.job_id == w.call.job_id for o in p.waiting):
                 p.rotation.append(w.call.job_id)
-        w.reserved_tokens = cap_t if capped_t and cap_t is not None else 0
-        w.reserved_requests = cap_r if capped_r else 0
+        # Under a job budget every grant reserves its caps (capped by the budget or not) until it leaves, when
+        # the measured usage recorded to the ledger replaces the reservation.
+        budget = ledger.budget if ledger is not None and spent is not None else None
+        w.reserved_tokens = cap_t if budget is not None and budget.tokens is not None and cap_t is not None else 0
+        w.reserved_requests = cap_r if budget is not None and budget.requests is not None else 0
         self.admitted = [*self.admitted[-999:], (provider.id, w.call.job_id, w.call.priority)]
         return Grant(route, cap_t, cap_r, capped_t, capped_r)
 
@@ -381,6 +386,10 @@ class Scheduler:
             elif w in p.waiting:
                 p.waiting.remove(w)
             self._calls.discard(w)
+            if w.reserved_tokens or w.reserved_requests:
+                self._released[w.call.job_id] = self._released.get(w.call.job_id, 0) + 1
+            if not any(o.call.job_id == w.call.job_id for o in self._calls):
+                self._released.pop(w.call.job_id, None)
             if w.call.job_id in p.rotation and not any(o.call.job_id == w.call.job_id for o in p.waiting):
                 p.rotation.remove(w.call.job_id)
         self._wake_all()
@@ -406,8 +415,12 @@ class Scheduler:
         try:
             while True:
                 w.event.clear()
+                with self._lock:
+                    generation = self._released.get(call.job_id, 0)
                 spent = call.ledger.totals() if call.ledger is not None else None
                 with self._lock:
+                    if self._released.get(call.job_id, 0) != generation:
+                        continue  # a call of the job left (its reservation became spend) while reading: re-read
                     outcome = self._admit(w, route, spent, tokens, requests, self._clock())
                 if isinstance(outcome, Grant):
                     grant = outcome

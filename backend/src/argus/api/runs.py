@@ -305,7 +305,8 @@ def coverage(job_id: str, request: Request, conn: Conn, who: Reader) -> Coverage
             state="examined" if complete else "incomplete", committed_at=cp["committed_at"],
             events=meta.get("events") if complete else None,
             events_observed=None if complete else meta.get("events"),
-            reason="before_retention" if meta.get("before_retention") else None, invalid_rows=meta.get("invalid_rows"),
+            reason="before_retention" if meta.get("before_retention") else
+            "outside_export_period" if meta.get("outside_export_period") else None, invalid_rows=meta.get("invalid_rows"),
             source_rejected=meta.get("source_rejected"), subjects_incomplete=meta.get("subjects_incomplete"),
             truncated=meta.get("truncated")))
     touched = {(c.source_id, w.start.date()) for c in out for w in day_windows(Interval(start=c.start, end=c.end), "")}

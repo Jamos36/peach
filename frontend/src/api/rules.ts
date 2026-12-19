@@ -139,6 +139,21 @@ export interface Forecast {
   max_per_day: number | null;
 }
 
+/** A stored replay as rollout evidence (counts only; GET /rules/{id}/revisions/{n}/replays). */
+export interface ReplaySummary {
+  replay_id: string;
+  created_at: string;
+  expires_at: string | null;
+  requested_by: string;
+  revision_hash: string;
+  current: boolean;
+  runs: number;
+  examined_days: number;
+  matches: number;
+  would_alert: number;
+  forecast: Forecast;
+}
+
 export interface ReplayView {
   replay_id: string;
   result: { jobs: JobReplay[]; judgment: "none" | "not_evaluated" };
@@ -223,6 +238,7 @@ export const rules = {
   suggest: (text: string) => request<ProposalView>("POST", "/rules/proposals", { body: { request: text } }),
   replay: (id: string, n: number, jobIds: string[], minForecastDays: number) =>
     request<ReplayView>("POST", `${rev(id, n)}/replay`, { body: { job_ids: jobIds, min_forecast_days: minForecastDays } }),
+  replays: (id: string, n: number, signal?: AbortSignal) => get<ReplaySummary[]>(`${rev(id, n)}/replays`, signal),
   metrics: (id: string, n: number, replayId: string, signal?: AbortSignal) =>
     get<RevisionMetrics>(`${rev(id, n)}/replays/${enc(replayId)}/metrics`, signal),
 

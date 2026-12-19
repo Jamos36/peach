@@ -146,7 +146,7 @@ def test_single_source_counts_reconcile_at_date_boundaries(tmp_path):
 
     # Same scope over the whole interval, counted by the adapter's own reconciliation.
     staged = stage_file(original, settings=s, run_id="other", source_id="src-1", bounds=BOUNDS)
-    counts = asyncio.run(FileExportAdapter(staged, CSV, MAPPING, BOUNDS).account(SourceRequest(
+    counts = asyncio.run(FileExportAdapter(staged, CSV, MAPPING, BOUNDS, settings=s).account(SourceRequest(
         run_id="other", source_id="src-1", subject_refs=SUBJECTS, fields=FIELDS,
         interval=Interval(start=T0, end=T0 + timedelta(days=5)))))
     staged.cleanup()

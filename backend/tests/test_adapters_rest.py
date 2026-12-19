@@ -468,3 +468,14 @@ def test_estimate_uses_source_total_and_aggregate_is_unknown(tmp_path):
     agg = asyncio.run(adapter.aggregate(AggregateRequest(**_req().model_dump())))
     assert all(b.count is None for b in agg.buckets) and agg.coverage[0].state is CoverageState.unknown
     assert not adapter.capabilities().aggregate
+
+
+def test_declared_retention_sets_the_floor_and_undeclared_stays_unknown(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime(2026, 4, 1, tzinfo=UTC)
+    a = RestAdapter(SRC, _connector(retention_days=30), _settings(tmp_path), now=lambda: now)
+    assert a.capabilities().retention_start == now - timedelta(days=30)
+    assert RestAdapter(SRC, _connector(), _settings(tmp_path)).capabilities().retention_start is None
+    with pytest.raises(ValueError):
+        _connector(retention_days=0)

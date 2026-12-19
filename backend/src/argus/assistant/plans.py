@@ -5,8 +5,8 @@
     checked = check_draft(conn, draft, case_id, request_text, available_modules)    # ids, then policy
     proposal = save_proposal(conn, user_id, checked.plan, checked.delta, cost, ...)  # argus.api.assistant_routes
 
-The model (task `assistant.plan`, data class `metadata`) sees the analyst's request text and the case context as
-ids and names only: the case, its scopes (subject ids, source ids, interval, status), configured sources and the
+The model (task `assistant.plan`, data classes `metadata`, `identity` and `free_text_content`) sees the analyst's
+request text (secret-redacted) and the case context as ids and names only: the case, its scopes (subject ids, source ids, interval, status), configured sources and the
 available analysis modules. Never records, events, run outputs or evidence.
 
 Its output is a PlanDraft: opaque ids, a UTC interval, module names, an analysis mode, budgets, retention, a test
@@ -49,13 +49,15 @@ from argus.contracts import (
     config_hash,
 )
 from argus.db import list_sources, now_utc, ts
+from argus.inference.redact import redact_secrets
 from argus.inference.scheduler import INTERACTIVE, CallContext
 from argus.inference.service import Inference, Limits
 from argus.jobs.planning import ANALYSIS_MODULES, SourceEstimate
 
 TASK = "assistant.plan"
 PROMPT_VERSION = "assistant.plan/1"
-DATA_CLASSES = frozenset({"metadata"})
+# The analyst's request and the case title are free text; subject ids and the case title identify people.
+DATA_CLASSES = frozenset({"metadata", "identity", "free_text_content"})
 # How long a proposal (and its launch token) stays usable. A technical validity window for one review-and-confirm
 # step, not a retention policy: the estimate and scope check are repeated at launch anyway.
 PROPOSAL_TTL = timedelta(minutes=15)
@@ -131,8 +133,12 @@ def build_context(conn: sqlite3.Connection, case_id: str, available_modules: tup
 
 async def draft_plan(inference: Inference, request: str, context: PlanContext, limits: Limits, *,
                      call: CallContext = INTERACTIVE) -> tuple[PlanDraft, ModelProvenance]:
-    """One bounded model call. Raises argus.inference InferenceError subclasses for the caller to report."""
-    parts = ["Analyst request:\n" + request, "Case context (ids and names only):\n" + context.model_dump_json()]
+    """One bounded model call. Raises argus.inference InferenceError subclasses for the caller to report. Analyst
+    text (request, case title) is sent secret-redacted, control/format characters stripped first; ids stay as
+    written so the plan can name them."""
+    context = context.model_copy(update={"case_title": redact_secrets(context.case_title)})
+    parts = ["Analyst request:\n" + redact_secrets(request),
+             "Case context (ids and names only):\n" + context.model_dump_json()]
     result = await inference.run_structured(TASK, PlanDraft, parts, DATA_CLASSES, limits,
                                             prompt_version=PROMPT_VERSION, instructions=INSTRUCTIONS, call=call)
     # Round trip through the strict schema, so nothing but a draft is kept.

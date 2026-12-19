@@ -76,7 +76,7 @@ def make_adapter(tmp_path, b=None, **kw):
     b = b or bounds()
     staged = stage_file(d / "export.csv", settings=Settings(scratch_dir=tmp_path / "scratch"), run_id="run-1",
                         source_id="src-1", bounds=b)
-    return FileExportAdapter(staged, CSV, MAPPING, b, **kw)
+    return FileExportAdapter(staged, CSV, MAPPING, b, settings=Settings(state_dir=tmp_path / "state"), **kw)
 
 
 def req(**kw) -> SourceRequest:
@@ -103,7 +103,7 @@ def scans(monkeypatch):
 
 async def legacy_stream_pages(self: FileExportAdapter, request: SourceRequest):
     self._check(request)
-    after, emitted = self._decode_cursor(request.cursor)
+    after, emitted = self._decode_cursor(request)
     limit = request.budget.max_rows
     size = min(request.page_size or self.bounds.max_page_size, self.bounds.max_page_size)
     first = request.cursor is None
@@ -121,11 +121,11 @@ async def legacy_stream_pages(self: FileExportAdapter, request: SourceRequest):
         yield Page(
             events=tuple(e for _, _, e in rows),
             counts=PageCounts(returned=len(rows), matched_total=None if tally.truncated else tally.per_subject.total(),
-                              rejected=tally.rejected.total() if first else 0),
+                              rejected=tally.rejected_here if first else 0),
             coverage=self._coverage(request, tally, budget_hit=budget_hit) if done else (),
             truncated=tally.truncated or budget_hit,
             warnings=self._notices(tally) if first else (),
-            next_cursor=self._encode_cursor(after, emitted) if more else None,
+            next_cursor=self._encode_cursor(request, after, emitted) if more else None,
             resumable=True,
         )
         first = False

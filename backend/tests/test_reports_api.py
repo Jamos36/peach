@@ -376,3 +376,48 @@ def test_drafts_preview_text_formats_and_download_binary_ones(env):
     scoped = json.loads(draft(env, finding_id=fid, format="json", briefing="true").json()["rendered"])["briefing"]
     assert scoped["scope"]["kind"] == "finding" and [f["finding_id"] for f in scoped["findings"]] == [fid]
     assert scoped["summary"]["findings"] == 1 and scoped["coverage_limits"]
+
+
+def test_concurrent_sign_offs_get_distinct_versions(env, monkeypatch):
+    """Sentinel L2: the version number is computed under the write lock; a second sign-off racing the first gets
+    the next number instead of a duplicate (the NULL job/finding columns made the old UNIQUE ineffective)."""
+    import threading
+    import time
+    populated(env)
+    sha = draft(env).json()["content_sha256"]
+    real, numbered, go, out = rf.signed_hashes, threading.Event(), threading.Event(), {}
+
+    def paused(m):  # runs after the version number was chosen
+        if not numbered.is_set():
+            numbered.set()
+            assert go.wait(10)
+            time.sleep(0.2)
+        return real(m)
+
+    monkeypatch.setattr(rf, "signed_hashes", paused)
+
+    def a():
+        out["a"] = sign(env, sha)
+
+    def b():
+        assert numbered.wait(10)
+        go.set()
+        out["b"] = sign(env, sha, statement="statement-2")
+
+    threads = [threading.Thread(target=a), threading.Thread(target=b)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert (out["a"].status_code, out["b"].status_code) == (201, 201), (out["a"].json(), out["b"].json())
+    assert sorted((out["a"].json()["version"], out["b"].json()["version"])) == [1, 2]
+
+
+def test_case_scope_versions_are_unique_despite_null_scope_columns(env):
+    populated(env)
+    v = sign(env, draft(env).json()["content_sha256"]).json()
+    with env.db.transaction() as conn, pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+        conn.execute("INSERT INTO report_versions (id, case_id, scope_kind, version, model_json, model_sha256, "
+                     "content_sha256, rendered_json, signed_by, signed_at, statement) SELECT 'rpt-dup', case_id, "
+                     "scope_kind, version, model_json, model_sha256, content_sha256, rendered_json, signed_by, "
+                     "signed_at, statement FROM report_versions WHERE id = ?", (v["version_id"],))

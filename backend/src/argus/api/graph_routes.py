@@ -31,6 +31,7 @@ from argus.auth import Conn, Principal, load_in_scope, require
 from argus.cases.scopes import ScopeDenied
 from argus.contracts import Contract, ErrorEnvelope, RunPlan
 from argus.correlation import store as correlation_store
+from argus.correlation.links import run_key
 from argus.correlation.retrieve import retrieve
 from argus.db import audit, list_sources, now_utc, ts
 from argus.graph import NODE_KINDS, GraphConfig, Neighborhood, build, neighborhood, resolve_events
@@ -135,8 +136,8 @@ def _graph(job_id: str, request: Request, conn: sqlite3.Connection, who: Princip
     events, reads = asyncio.run(read())
     directory = provider() if provider else None
     frame = resolve_events(events, namespaces, directory, plan.subject_ids, cfg)
-    g = build(frame, cfg, subjects=plan.subject_ids, interval=plan.interval, salt=plan.run_id, derived_from=derived,
-              review=review, correlations=correlations, sources=reads)
+    g = build(frame, cfg, subjects=plan.subject_ids, interval=plan.interval,
+              salt=run_key(request.app.state.settings, plan.run_id, "graph"), derived_from=derived, review=review, correlations=correlations, sources=reads)
     if anchor is not None and anchor not in {n.node_id for n in g.nodes}:
         raise ApiError(404, "node_not_found", "no such node in this run's graph")
     return GraphView(job_id=job_id, state="available",

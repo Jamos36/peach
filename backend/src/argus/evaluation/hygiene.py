@@ -51,13 +51,13 @@ SECRET_RULES: list[tuple[str, re.Pattern[str]]] = [
             r"[\"']?\s*[:=]\s*[\"']([^\"'\s<>${}]{6,})[\"']"
         ),
     ),
-    ("secret.connection_string", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:/@\"'<>]+:([^\s@/\"'<>]+)@[\w.-]+")),
+    ("secret.connection_string", re.compile(r"(?<![A-Za-z0-9_+.-])[a-z][a-z0-9+.-]{0,31}://[^\s:/@\"'<>]+:([^\s@/\"'<>]+)@[\w.-]+")),
 ]
 
 # Values that are obviously placeholders, not credentials.
 PLACEHOLDER = re.compile(r"(?i)^(?:x+|\*+|\.+|changeme|change-me|placeholder|redacted|example\w*|dummy|test\w*)$")
 
-EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b")
+EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b")
 ALLOWED_EMAILS = {"noreply@anthropic.com"}
 ALLOWED_EMAIL_DOMAINS = {"example.com", "example.org", "example.net", "example.invalid"}
 ALLOWED_EMAIL_TLDS = (".example", ".invalid", ".test", ".localhost")

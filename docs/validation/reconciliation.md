@@ -47,9 +47,10 @@ classifies its uncommitted days as budget too. Runs from before 0029 show such d
 
 Known limits (local):
 
-- File exports report rejected rows file-wide (not per day): one rejected row makes every detailed day of that
-  source `missing_fields`, while survey runs count the accepted rows. The comparison therefore shows the whole
-  interval, not the affected day.
+- File exports attribute a rejected row to its UTC day when its timestamp still parses, so only that day is
+  `missing_fields`; a row whose timestamp cannot be read (unknown day) is still reported to every detailed day
+  of that source. Days outside a file export's declared covered period (`outside_export_period`) are classified
+  `retention`.
 - Snapshot markers are compared only when each run has a single window for the day (split days are `unknown`).
 - Identity results reflect the directory now, not at run time.
 

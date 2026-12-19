@@ -186,7 +186,7 @@ function Detail({ run, initialWindow }: { run: Investigation; initialWindow?: Wi
             {progress.state === "ok" && progress.value.cancel_requested && state === "running" && <Chip tone="warn">Cancel requested</Chip>}
           </dd>
           <dt>Progress</dt>
-          <dd>{progress.state === "ok" ? <ProgressFacts p={progress.value} /> : progressText(run.windows_committed, run.windows_total)}</dd>
+          <dd>{progress.state === "ok" ? <ProgressFacts p={progress.value} sources={plan.source_ids} /> : progressText(run.windows_committed, run.windows_total)}</dd>
           <dt>{plan.subject_ids.length === 1 ? "Subject" : `Subjects (${plan.subject_ids.length})`}</dt>
           <dd>{plan.subject_ids.length <= 10 ? plan.subject_ids.map((s) => <code key={s}>{s}</code>)
             : <>{plan.subject_ids.slice(0, 10).map((s) => <code key={s}>{s}</code>)} and {plan.subject_ids.length - 10} more (see Subjects)</>}</dd>
@@ -240,14 +240,21 @@ function Detail({ run, initialWindow }: { run: Investigation; initialWindow?: Wi
   );
 }
 
-function ProgressFacts({ p }: { p: Progress }) {
+/** Spend key as text; `source<i>_…` keys are named by the plan's i-th source. */
+function usageLabel(key: string, sources: string[]): string {
+  const m = /^source(\d+)_(.+)$/.exec(key);
+  const src = m ? sources[Number(m[1])] : undefined;
+  return (src && m ? `${src} ${m[2]}` : key).replaceAll("_", " ");
+}
+
+function ProgressFacts({ p, sources }: { p: Progress; sources: string[] }) {
   const usage = Object.entries(p.usage);
   return (
     <span className="chip-row">
       <span className="tabular">{progressText(p.windows_committed, p.windows_total)}</span>
-      {usage.length > 0 && <span className="chip-note">({usage.map(([k, v]) => `${k.replaceAll("_", " ")}: ${v}`).join(", ")})</span>}
+      {usage.length > 0 && <span className="chip-note">({usage.map(([k, v]) => `${usageLabel(k, sources)}: ${v}`).join(", ")})</span>}
       {p.error_code && <Chip tone="warn">{p.error_code}</Chip>}
-      {p.reason && <span className="chip-note">{p.reason}</span>}
+      {p.reason && p.reason !== progressText(p.windows_committed, p.windows_total) && <span className="chip-note">{p.reason}</span>}
     </span>
   );
 }

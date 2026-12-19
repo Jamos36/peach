@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from argus.adapters.common import FieldMapping, MappingNotApproved, decode_cursor, encode_cursor
+from argus.adapters.common import FieldMapping, MappingNotApproved, decode_cursor, encode_cursor, flatten
 from argus.adapters.elastic import ElasticAdapter
 from argus.contracts import (
     AggregateRequest,
@@ -69,6 +69,8 @@ class FakeCluster:
         self.total_relation = "eq"
         self.shard_failures = 0
         self.status_override: tuple[int, dict] | None = None
+        # index mappings (field names) besides fields seen in documents: an empty index is still mapped
+        self.mappings: dict[str, set[str]] = {"uam-1": {"ts", "subj", "res", "act", "uid"}}
 
     def transport(self):
         return httpx.MockTransport(self.handle)
@@ -124,6 +126,8 @@ class FakeCluster:
                 return httpx.Response(404, json={"error": {"type": "resource_not_found_exception"}})
             self.pits.discard(pit)
             return httpx.Response(200, json={"succeeded": True, "num_freed": 1})
+        if path.endswith("/_field_caps"):
+            return httpx.Response(200, json=self._field_caps(request.url.params["fields"].split(","), body or {}))
         if path.endswith("/_count"):
             return httpx.Response(200, json={"count": len(self._match(body["query"])), "_shards": {"failed": self.shard_failures}})
         if path.endswith("/_search"):
@@ -155,6 +159,27 @@ class FakeCluster:
                 resp["hits"]["total"] = {"value": len(matched), "relation": self.total_relation}
             return httpx.Response(200, json=resp)
         return httpx.Response(400, json={"error": {"type": "unexpected_call"}})
+
+    def _field_caps(self, wanted, body):
+        """`_field_caps` with include_unmapped and an optional index_filter (range on one field)."""
+        fields = {i: set(f) for i, f in self.mappings.items()}
+        for d in self.docs:
+            fields.setdefault(d["_index"], set()).update(flatten(d["_source"]))
+        indices = sorted(fields)
+        if "index_filter" in body:
+            (f, r), = body["index_filter"]["range"].items()
+            indices = sorted({d["_index"] for d in self.docs if f in d["_source"]
+                              and _ms(r["gte"]) <= _ms(d["_source"][f]) < _ms(r["lt"])})
+        caps = {}
+        for name in wanted:
+            have = [i for i in indices if name in fields[i]]
+            lack = [i for i in indices if name not in fields[i]]
+            entry = {"keyword": {"type": "keyword", "searchable": True, "aggregatable": True}} if have else {}
+            if have and lack:
+                entry["unmapped"] = {"type": "unmapped", "searchable": False, "aggregatable": False, "indices": lack}
+            if entry:
+                caps[name] = entry
+        return {"indices": indices, "fields": caps}
 
     def _composite(self, matched, comp):
         step = 86_400_000 if comp["sources"][1]["bucket"]["date_histogram"]["calendar_interval"] == "1d" \
@@ -455,3 +480,63 @@ def test_errors_and_logs_carry_no_payload(tmp_path, caplog):
                                                                        est.model_dump(mode="json")])
     assert "PAYLOAD" not in dumped and "PAYLOAD" not in caplog.text and HOST not in dumped
     assert pages[0].coverage[0].reason == "http_500"
+
+
+# --- mapping validator: a renamed filter field never reads as zero (04D) ---------------------------------------
+
+
+def _renamed(n, minute=0, index="uam-1"):
+    d = _doc(n, minute=minute)
+    d["_index"] = index
+    d["_source"]["user_v2"] = d["_source"].pop("subj")
+    return d
+
+
+def test_renamed_subject_field_fails_stream_and_aggregate_not_zero(tmp_path):
+    fake = FakeCluster([_renamed(1), _renamed(2, minute=5)])
+    fake.mappings = {"uam-1": {"ts", "user_v2", "res", "act", "uid"}}
+    adapter = _adapter(tmp_path, fake)
+    pages = _pages(adapter, _req())
+    assert [(c.state, c.reason) for c in pages[-1].coverage] == [(CoverageState.failed, "mapping_field_missing")]
+    assert pages[-1].warnings[0].code == "mapping_field_missing" and "subj" in pages[-1].warnings[0].message
+    assert not fake.pits  # the snapshot is released
+    agg = asyncio.run(adapter.aggregate(AggregateRequest(**_req().model_dump())))
+    assert [(c.state, c.reason) for c in agg.coverage] == [(CoverageState.failed, "mapping_field_missing")]
+    assert agg.buckets == ()
+    health = asyncio.run(adapter.health())
+    assert health.status is HealthStatus.degraded and health.reason == "mapping_field_missing: subj"
+    caps = [(p, b) for m, p, b, _ in fake.calls if p.endswith("/_field_caps")]
+    assert caps and all(p == "/uam-1,uam-2/_field_caps" for p, _ in caps)
+
+
+def test_field_renamed_in_a_newer_index_fails_only_windows_reading_it(tmp_path):
+    fake = FakeCluster([_doc(1, subj="subj-b"), _renamed(2, minute=60 * 30, index="uam-2")])
+    fake.mappings = {"uam-1": {"ts", "subj", "res", "act", "uid"}, "uam-2": {"ts", "user_v2", "res", "act", "uid"}}
+    adapter = _adapter(tmp_path, fake)
+    day1 = _pages(adapter, _req(interval=Interval(start=T0, end=T0 + timedelta(days=1))))
+    assert day1[-1].coverage[0].state is CoverageState.examined  # uam-1 holds the field: a true zero for subj-a
+    day2 = _pages(adapter, _req(interval=Interval(start=T0 + timedelta(days=1), end=T0 + timedelta(days=2))))
+    assert [(c.state, c.reason) for c in day2[-1].coverage] == [(CoverageState.failed, "mapping_field_missing")]
+
+
+def test_empty_interval_with_mapped_fields_is_an_examined_zero(tmp_path):
+    fake = FakeCluster([_doc(1, subj="subj-b")])
+    adapter = _adapter(tmp_path, fake)
+    pages = _pages(adapter, _req())
+    assert pages[-1].coverage[0].state is CoverageState.examined and pages[-1].coverage[0].processed_records == 0
+    assert asyncio.run(adapter.health()).status is HealthStatus.ok
+
+
+def test_field_caps_failure_is_failed_not_zero(tmp_path):
+    fake = FakeCluster([])
+    real = fake.handle
+
+    def deny_caps(request):
+        if request.url.path.endswith("/_field_caps"):
+            return httpx.Response(403, json={})
+        return real(request)
+
+    fake.handle = deny_caps
+    adapter = _adapter(tmp_path, fake)
+    pages = _pages(adapter, _req())
+    assert pages[-1].coverage[0].state is CoverageState.unauthorized

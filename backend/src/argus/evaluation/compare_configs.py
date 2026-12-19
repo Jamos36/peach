@@ -9,7 +9,10 @@ configuration when a run starts, so each configuration is collected separately: 
 run (or re-run) the case scopes, then `collect` reads, for the listed runs, the ranked candidate windows, the
 analytics parameters each run used, inference usage (07C) and the 09C reconciliation. Collection is read-only:
 the client has no write allowlist, and of the model-related routes it may only read the statistics-only candidate
-list (never request a model review). Subject references are stored as truncated SHA-256 digests.
+list (never request a model review). Subject references are stored only as keyed digests (HMAC-SHA256 under the
+operator's record key, `record_key_file` in the spec and the comparison input: at least 32 random bytes, e.g.
+`head -c 32 /dev/urandom`, kept in the store outside the checkout); collections carry the key's id so a comparison
+refuses collections made under another key. Without the key the digests cannot be tested against guessed names.
 
 `compare` runs offline over the collections and the operator's adjudicated case list:
 
@@ -38,6 +41,7 @@ the record uses case indices. The results describe this sample only.
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -98,6 +102,7 @@ class RuleRef(_Strict):
 
 class CollectSpec(_Strict):
     label: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,40}$")
+    record_key_file: Path  # operator record key (subject digests)
     analytics_file: Path
     discovery_file: Path
     rules: tuple[RuleRef, ...] = ()
@@ -117,8 +122,27 @@ def collect_api(client: httpx.Client, headers: dict | None = None) -> Api:
     return _CollectApi(client, (), headers)
 
 
-def subject_hash(subject_ref: str) -> str:
-    return hashlib.sha256(subject_ref.encode()).hexdigest()[:16]
+_SUBJECT_DOMAIN = b"argus.compare_configs.subject/1\x00"
+_KEY_ID_DOMAIN = b"argus.compare_configs.key_id/1\x00"
+MIN_KEY_BYTES = 32
+
+
+def record_key(path: Path) -> bytes:
+    """The operator's record key file (outside the checkout), at least MIN_KEY_BYTES bytes."""
+    key = outside_repo(path).read_bytes()
+    if len(key) < MIN_KEY_BYTES:
+        raise HarnessError("record_key_too_short")
+    return key
+
+
+def key_id(key: bytes) -> str:
+    """Identifies the key (not derivable into it) so collections made under different keys are never mixed."""
+    return hmac.new(key, _KEY_ID_DOMAIN, hashlib.sha256).hexdigest()[:16]
+
+
+def subject_hash(subject_ref: str, key: bytes) -> str:
+    """Keyed subject digest: HMAC-SHA256 under the record key with a domain prefix."""
+    return "s-" + hmac.new(key, _SUBJECT_DOMAIN + subject_ref.encode(), hashlib.sha256).hexdigest()[:32]
 
 
 def _site_config(path: Path, model: type[BaseModel]) -> tuple[dict, BaseModel]:
@@ -149,6 +173,7 @@ def collect(api: Api, spec: CollectSpec) -> dict:
 
     analytics, a_cfg = _site_config(spec.analytics_file, AnalyticsConfig)
     discovery, d_cfg = _site_config(spec.discovery_file, DiscoveryConfig)
+    key = record_key(spec.record_key_file)
     started = now()
     rules = []
     for r in spec.rules:
@@ -167,7 +192,7 @@ def collect(api: Api, spec: CollectSpec) -> dict:
         else:
             items = [c["candidate"] for c in cands["candidates"]]
             windows = {"state": "available", "windows": [
-                {"rank": c["rank"], "subject": subject_hash(c["subject_ref"]), "start": c["period"]["start"],
+                {"rank": c["rank"], "subject": subject_hash(c["subject_ref"], key), "start": c["period"]["start"],
                  "end": c["period"]["end"], "gap_days": len(c["coverage"]["gap_days"])} for c in items]}
             # shortcut: the deployment does not expose its discovery configuration; only these two are checkable
             ok = cands["review"]["top_k"] == d_cfg.review_top_k and len(items) <= d_cfg.max_candidates
@@ -179,7 +204,7 @@ def collect(api: Api, spec: CollectSpec) -> dict:
                          "input_tokens", "output_tokens", "requests", "unmeasured_requests")},
                      "reconciliation": reconciliation_summary(api.get(f"{base}/reconciliation", optional=True))}
     version = api.get(f"{API}/version")
-    return {"kind": "argus.config_collection", "results_version": RESULTS_VERSION,
+    return {"kind": "argus.config_collection", "results_version": RESULTS_VERSION, "record_key_id": key_id(key),
             "configuration": {"label": spec.label, "analytics": analytics, "discovery": discovery, "rules": rules},
             "deployment": {"app_version": version["app_version"], "contracts": version["contracts"]},
             "time_start": started, "time_end": now(), "jobs": jobs}
@@ -247,6 +272,7 @@ class ComparisonInput(_Strict):
     minutes_per_window: float | None = Field(default=None, gt=0)  # configured fallback for review minutes
     tolerance_days: int = Field(ge=0)  # no default (P-007)
     review_log_file: Path | None = None  # [ReviewLogEntry]
+    record_key_file: Path  # the record key the collections were made with
 
     @model_validator(mode="after")
     def _budget(self):
@@ -443,7 +469,8 @@ def selection_bias(inp: ComparisonInput) -> dict:
             "unseen_families_without_held_out_cases": sorted(set(inp.unseen_families) - set(fams))}
 
 
-def _scope(i: int, c: EvalCase, coll: dict, label: str, measured: dict) -> tuple[Scope | None, str | None, list]:
+def _scope(i: int, c: EvalCase, coll: dict, label: str, measured: dict,
+           key: bytes) -> tuple[Scope | None, str | None, list]:
     jobs = c.job_ids.get(label)
     if not jobs or any(j not in coll["jobs"] for j in jobs):
         return None, "not_collected", []
@@ -454,7 +481,7 @@ def _scope(i: int, c: EvalCase, coll: dict, label: str, measured: dict) -> tuple
         return None, "candidates_unavailable", rows
     windows = [Window(w["rank"], w["subject"], datetime.fromisoformat(w["start"]), datetime.fromisoformat(w["end"]))
                for r in rows for w in r["candidates"]["windows"]]
-    periods = [(p.start, p.end, frozenset(subject_hash(s) for s in p.subject_refs)) for p in c.periods]
+    periods = [(p.start, p.end, frozenset(subject_hash(s, key) for s in p.subject_refs)) for p in c.periods]
     return Scope(i, c.label, c.family, periods, windows, measured.get((c.case_ref, label))), None, rows
 
 
@@ -478,7 +505,11 @@ def _coverage(rows: list[dict]) -> dict:
 
 
 def compare(inp: ComparisonInput, collections: dict[str, dict], review_log: Iterable[ReviewLogEntry] = (),
-            input_sha256: str | None = None) -> dict:
+            input_sha256: str | None = None, *, key: bytes | None = None) -> dict:
+    """`key`: the record key (default: read from `inp.record_key_file`); every collection must carry its id."""
+    key = record_key(inp.record_key_file) if key is None else key
+    if any(collections[ref.label].get("record_key_id") != key_id(key) for ref in inp.configurations):
+        raise HarnessError("record_key_mismatch")
     basis = check_split(inp)
     measured: dict = defaultdict(float)
     for e in review_log:
@@ -491,7 +522,7 @@ def compare(inp: ComparisonInput, collections: dict[str, dict], review_log: Iter
             raise HarnessError("collection_label_mismatch")
         scopes, excluded, rows = {}, Counter(), []
         for i, c in held:
-            s, why, r = _scope(i, c, coll, ref.label, measured)
+            s, why, r = _scope(i, c, coll, ref.label, measured, key)
             rows += r
             if s is None:
                 excluded[why] += 1

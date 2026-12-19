@@ -22,6 +22,7 @@ Code: `backend/src/argus/adapters/rest/`. Tests: `backend/tests/test_adapters_re
 | `mapping` | A `FieldMapping` over flattened item fields (`{"subject": {"id": ..}}` becomes `subject.id`) |
 | `rate_limit` | `requests_per_second` and `burst`: a token bucket shared by all adapters for the same source |
 | `timeouts` | `connect_seconds` and `read_seconds` |
+| `retention_days` | Optional. The history the API owner documents (days). Days before `now - retention_days` are `absent` / `before_retention`, never zero (04D). Unset: retention unknown, nothing marked absent; do not request older days or treat them as unverified. |
 | `retry` | `max_attempts` (1 to 10, including the first attempt), `backoff_initial_seconds`, `backoff_max_seconds` (at most 300), `retry_after_cap_seconds`, and `retry_statuses` (transient codes only: 408, 425, 429, 500, 502, 503, 504) |
 
 Endpoint paths must be absolute paths with no host, query, `..` or `//`. Unbounded retries are rejected when the
@@ -47,7 +48,7 @@ config is validated: a missing, zero, negative, infinite or over-cap attempt cou
   by reason in `rows_rejected`.
 - **Failures.** A failed request yields `failed` coverage and a cursor at the last completed page
   (`resumable`). Cursors are bound to the request scope and signed with the deployment cursor key
-  (`<state_dir>/cursor.key`), so the position and the emitted-row count cannot be edited (`cursor_invalid`). Error codes never contain URLs, tokens or response bodies.
+  (`<state_dir>/cursor.key`, HMAC domain `argus.cursor.v1\0`), so the position and the emitted-row count cannot be edited (`cursor_invalid`). Error codes never contain URLs, tokens or response bodies.
 - **Estimate.** Uses the source-reported total (one request with page size 1) when `total_path` is set.
   Otherwise the row count is unknown.
 - **Aggregate.** Not supported natively. Every bucket count is `None` (unknown) and coverage is `unknown`.

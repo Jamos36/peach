@@ -14,7 +14,7 @@ import { ErrorText } from "../../components/ui";
 import { SourceJump } from "./EvidenceDrawer";
 import { ComparePanel, NotesPanel } from "./ExplorerPanels";
 import {
-  binLabel, breadcrumbs, CELL_TEXT, cellText, clampView, DAY, intervalView, isGapState, LEVEL_TEXT, MIN_SPAN,
+  axisLabel, axisTicks, binLabel, breadcrumbs, CELL_TEXT, cellText, clampView, DAY, intervalView, isGapState, LEVEL_TEXT, MIN_SPAN,
   panView, spanText, zoomView, type Bin, type Cell, type View,
 } from "./lod";
 import { changeText, deviationText, HINT_TEXT } from "./model";
@@ -188,7 +188,7 @@ export function Explorer(p: ExplorerProps) {
 
   const counts = data.cells.map((c) => c.events ?? 0);
   const maxCount = Math.max(0, ...counts);
-  const ticks = data.bins.length <= 14 ? data.bins : data.bins.filter((_, i) => i % Math.ceil(data.bins.length / 12) === 0);
+  const ticks = axisTicks(data.bins, data.level, W - LEFT);
   const cursorX = cursor !== null && cursor >= view.start && cursor < view.end ? x(cursor) : null;
   const idp = `ex-${p.subject.replace(/[^A-Za-z0-9_-]/g, "_")}`;
 
@@ -396,7 +396,7 @@ export function Explorer(p: ExplorerProps) {
         </Track>
 
         <svg viewBox={`0 0 ${W} 18`} className="ex-track" role="presentation" onPointerMove={svgPointer}>
-          {ticks.map((b) => <text key={b.start} x={x(b.start) + 2} y={13} className="tl-axis">{binLabel(b, data.level)}</text>)}
+          {ticks.map((b) => <text key={b.start} x={x(b.start) + 2} y={13} className="tl-axis">{axisLabel(b, data.level)}</text>)}
         </svg>
       </div>
       <p id={`${idp}-keys`} className="hint" hidden={!chartOn}>

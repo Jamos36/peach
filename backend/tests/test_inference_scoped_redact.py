@@ -73,3 +73,83 @@ def test_category_folds_record_text_into_other(value):
 
 def test_category_of_nothing_is_nothing():
     assert category(None) is None and category("  ") is None
+
+
+# M3: invisible characters (Unicode Cc/Cf: zero-width, bidi, soft hyphen, BOM, tags) are stripped before redaction.
+INVISIBLE = ["\u200b", "\u200c", "\u2060", "\ufeff", "\u00ad", "\u202e", "\u2066", "\U000e0041", "\x00", "\x1b",
+             "\x85"]
+
+
+@pytest.mark.parametrize("ch", INVISIBLE)
+def test_invisible_characters_cannot_split_a_secret_keyword(ch):
+    r = Redactor([], max_chars=500)
+    for text in (f"cmd --pass{ch}word=pw-x9q7z", f"pass{ch}word=pw-x9q7z", f"Author{ch}ization: Bearer pw-x9q7z1"):
+        out = r.text(text)
+        assert "pw-x9q7z" not in out and MARK in out and ch not in out
+    assert category(f"pass{ch}word=pw-x9q7z") == OTHER
+
+
+def test_strip_control_keeps_tab_and_newline_and_visible_text():
+    from argus.inference.redact import strip_control
+    assert strip_control("a\tb\nc\u200bd\u202ee\x7ff ü 中") == "a\tb\nc" + "def ü 中"
+    assert strip_control(None) is None
+
+
+# M4: no super-linear backtracking on adversarial input (structural timing bound, generous for slow CI).
+ADVERSARIAL = [
+    "a" * 65536,
+    "a" * 65536 + ":",
+    "a:" * 32768,
+    "password" * 8192,
+    "pass" + "-" * 65530,
+    "token_" * 10922,
+    "Aa1" * 21845,
+    "Aa1=" * 16384,
+    "-Aa1" * 16384,
+    "a+" * 32768,
+    "x://" * 16384,
+    "-" + "a" * 65535,
+    "aaaa=" * 13107,
+    "--password" * 6553,
+    "pass-" * 13107,
+    "eyJab-" * 10922,
+    "ghp-" * 16384,
+    "authorization " * 4681,
+    "-----BEGIN " + "A" * 65000,
+    "user " * 13107,
+    "\\\\" + "a" * 65530,
+]
+
+
+@pytest.mark.parametrize("text", ADVERSARIAL, ids=range(len(ADVERSARIAL)))
+def test_redaction_is_linear_on_adversarial_input(text):
+    import time
+    r = Redactor([], max_chars=100)
+    start = time.perf_counter()
+    redact_secrets(text)
+    r.text(text)
+    category(text)
+    category(text[:40])
+    assert time.perf_counter() - start < 0.5
+
+
+# L5: keyed pseudonyms are stable across the sessions of one run (drafting, challenge, ask).
+def test_keyed_pseudonyms_are_stable_per_key_and_pass_through_unchanged():
+    import re
+    key, other = b"k" * 32, b"o" * 32
+    text = f"other.person@corp.example {IP} ALIAS-REAL-1"
+    a = Redactor(["subj-a"], ["alias-real-1"], max_chars=500, key=key)
+    b = Redactor(["subj-a"], ["alias-real-1"], max_chars=500, key=key)
+    first, second = a.text(text), b.text("x " + text)
+    assert second == "x " + first and "other.person" not in first and IP not in first
+    assert re.fullmatch(r"id-[0-9a-f]{8} ip-[0-9a-f]{8} alias-[0-9a-f]{8}", first)
+    assert Redactor([], ["alias-real-1"], max_chars=500, key=other).text(text) != first
+    # A pseudonym from another session of the run is kept as is, never re-pseudonymized.
+    tok = first.split()[0]
+    assert b.text(f"user={tok} {tok}") == f"user={tok} {tok}"
+    assert Redactor([], max_chars=500).text("x@corp.example") == "id-1"  # unkeyed sessions keep ordinals
+
+
+def test_text_cap_can_be_set_per_call():
+    r = Redactor([], max_chars=10)
+    assert r.text("x" * 50, max_chars=40) == "x" * 40 + " [truncated]"

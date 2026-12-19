@@ -38,7 +38,7 @@ def _file_marker(tmp_path, s, rows, day=0, run_id="run-x"):
     try:
         req = SourceRequest(run_id=run_id, source_id="src-1", subject_refs=SUBJECTS, fields=FIELDS,
                             interval=Interval(start=T0 + timedelta(days=day), end=T0 + timedelta(days=day + 1)))
-        return asyncio.run(FileExportAdapter(staged, CSV, MAPPING, BOUNDS).snapshot(req))
+        return asyncio.run(FileExportAdapter(staged, CSV, MAPPING, BOUNDS, settings=s).snapshot(req))
     finally:
         staged.cleanup()
 

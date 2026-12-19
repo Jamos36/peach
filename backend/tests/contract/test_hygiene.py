@@ -155,3 +155,13 @@ def test_git_listing_respects_gitignore(tmp_path):
     (tmp_path / "scratch" / "rows.csv").write_text("x\n", encoding="utf-8")
     (tmp_path / "kept.csv").write_text("x\n", encoding="utf-8")
     assert [str(f) for f in hygiene.scan(tmp_path)] == ["kept.csv:0:data.export_file"]
+
+
+@pytest.mark.parametrize("line", ["a." * 32768, "a+" * 32768, "1." * 32768, "x-" * 32768, "a+b://" * 10922,
+                                  "a%" * 32768], ids=range(6))
+def test_scan_text_is_linear_on_adversarial_lines(line):
+    """M4: no super-linear backtracking on long lines (the pilot scans API output)."""
+    import time
+    start = time.perf_counter()
+    hygiene.scan_text("x.txt", line)
+    assert time.perf_counter() - start < 0.5

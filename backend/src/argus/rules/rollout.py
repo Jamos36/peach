@@ -33,6 +33,7 @@ from pydantic import Field, PositiveInt
 
 from argus.contracts import Contract, UtcDatetime
 from argus.db import audit, now_utc, ts
+from argus.db.idempotency import serialize
 from argus.settings import Settings
 
 from .replay import Forecast, ReplayResult
@@ -365,15 +366,16 @@ def auto_pause(conn: sqlite3.Connection, act: Activation, code: str, detail: dic
 
 
 def resume(conn: sqlite3.Connection, actor: str, rule_id: str) -> Activation:
+    serialize(conn)  # read the activation and its approval under the write lock: a racing deactivation waits
     act = _current_or_404(conn, rule_id)
     rev = get_revision(conn, rule_id, act.revision)
     live = rev.live_approval("limited_rollout")
     if live is None or live.approval_id != act.approval_id:
         raise _refuse(conn, actor, "rule.resume", rule_id, 409, "not_approved_for_rollout",
                       "the activation's rollout approval is no longer live")
-    if act.state == "paused":
-        conn.execute("UPDATE rule_activations SET state = 'active', pause_reason = NULL, paused_at = NULL, "
-                     "paused_by = NULL WHERE id = ?", (act.activation_id,))
+    if act.state == "paused" and conn.execute(
+            "UPDATE rule_activations SET state = 'active', pause_reason = NULL, paused_at = NULL, paused_by = NULL "
+            "WHERE id = ? AND state = 'paused'", (act.activation_id,)).rowcount == 1:
         audit(conn, actor, "rule.resume", "rule", rule_id, f"r{act.revision}")
     return _current_or_404(conn, rule_id)
 

@@ -92,6 +92,30 @@ def test_exception_request_validation_and_self_decision(env):
     assert env.c.post(f"{API}{J}/exceptions/aie-x/approve", json={}, headers=env.h["approver-1"]).status_code == 404
 
 
+
+def test_a_decision_racing_another_cannot_overwrite_it(env, monkeypatch):
+    """Sentinel M1: the decision is a conditional update; a refusal committed after this approval's check wins."""
+    from argus.api import aigov_history_routes as routes
+    aig.run(env)
+    eid = env.c.post(url(env, "/exceptions"), json=exc_body(), headers=env.h["user-a"]).json()["exception_id"]
+    real, raced = routes._one, []
+
+    def stale(conn, exception_id):
+        row = real(conn, exception_id)
+        if not raced:  # another approver refuses between this request's check and its update
+            raced.append(1)
+            with env.db.transaction() as other:
+                other.execute("UPDATE aigov_exceptions SET state = 'refused', decided_at = '2026-01-01T00:00:00Z', "
+                              "decided_by = (SELECT id FROM users WHERE username = 'admin-1') WHERE id = ?",
+                              (exception_id,))
+        return row
+
+    monkeypatch.setattr(routes, "_one", stale)
+    r = env.c.post(f"{API}{J}/exceptions/{eid}/approve", json={}, headers=env.h["approver-1"])
+    assert r.status_code == 409 and r.json()["code"] == "already_decided"
+    with env.db.transaction() as conn:
+        assert conn.execute("SELECT state FROM aigov_exceptions WHERE id = ?", (eid,)).fetchone()[0] == "refused"
+
 # ---- provenance changes -----------------------------------------------------------------------------------------
 
 def test_provenance_changes_between_reviews_never_alter_states(env):

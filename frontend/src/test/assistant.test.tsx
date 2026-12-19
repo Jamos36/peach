@@ -246,7 +246,8 @@ describe("assistant panel", () => {
 
 describe("assistant in the shell", () => {
   it("offers the panel only when the assistant module is available", async () => {
-    stubApi({ "/modules": { body: modulesResponse([core, mod("assistant")]) } });
+    const analyst = { user_id: "user-a", username: "user-a", roles: ["analyst"] };
+    stubApi({ "/auth/me": { body: analyst }, "/modules": { body: modulesResponse([core, mod("assistant")]) } });
     const { unmount } = renderAt("/");
     const open = await screen.findByRole("button", { name: "Assistant" });
     expect(open.getAttribute("aria-expanded")).toBe("false");
@@ -255,9 +256,18 @@ describe("assistant in the shell", () => {
     const panel = screen.getByRole("complementary", { name: "Assistant" });
     expect(within(panel).getByText("Open a case, investigation or finding to ask about it.")).toBeTruthy();
     unmount();
-    stubApi({ "/modules": { body: modulesResponse([core, mod("assistant", { status: "dependency_missing" })]) } });
+    stubApi({ "/auth/me": { body: analyst }, "/modules": { body: modulesResponse([core, mod("assistant", { status: "dependency_missing" })]) } });
     renderAt("/");
     await screen.findByRole("button", { name: "Collapse navigation" });
     expect(screen.queryByRole("button", { name: "Assistant" })).toBeNull();
   });
+
+  it.each([["admin"], ["approver"], ["alert_reviewer"]])(
+    "is not offered to the %s role, which cannot use it (browser e2e finding)", async (role) => {
+      stubApi({ "/auth/me": { body: { user_id: "user-x", username: "user-x", roles: [role] } },
+                "/modules": { body: modulesResponse([core, mod("assistant")]) } });
+      renderAt("/");
+      await screen.findByRole("button", { name: "Collapse navigation" });
+      expect(screen.queryByRole("button", { name: "Assistant" })).toBeNull();
+    });
 });

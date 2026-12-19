@@ -279,8 +279,11 @@ _STYLE = ("body{font-family:system-ui,sans-serif;max-width:60rem;margin:2rem aut
           "dt{font-weight:600}dd{margin:0 0 .4rem 1rem}li{margin:.2rem 0;white-space:pre-wrap;word-break:break-word}"
           "p{white-space:pre-wrap;word-break:break-word}.draft{border:2px solid #a40;padding:.5rem}")
 _STYLE_HASH = base64.b64encode(hashlib.sha256(_STYLE.encode()).digest()).decode()
-CSP = (f"default-src 'none'; style-src 'sha256-{_STYLE_HASH}'; img-src 'none'; script-src 'none'; "
-       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+# Embedded in the document. frame-ancestors is left out: browsers ignore it in a <meta> (and log an error).
+META_CSP = (f"default-src 'none'; style-src 'sha256-{_STYLE_HASH}'; img-src 'none'; script-src 'none'; "
+            "base-uri 'none'; form-action 'none'")
+# Sent as the HTTP header of HTML downloads, where frame-ancestors applies.
+CSP = f"{META_CSP}; frame-ancestors 'none'"
 
 
 def _h(text: str) -> str:
@@ -325,7 +328,7 @@ def html_outline(rows: Iterable[Row], title: str) -> str:
     close()
     title = _h(title)
     return ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
-            f"<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">"
+            f"<meta http-equiv=\"Content-Security-Policy\" content=\"{META_CSP}\">"
             "<meta name=\"referrer\" content=\"no-referrer\">"
             f"<title>{title}</title><style>{_STYLE}</style></head><body>\n" + "\n".join(body) + "\n</body></html>\n")
 

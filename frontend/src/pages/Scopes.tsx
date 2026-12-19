@@ -4,6 +4,7 @@
 import { useCallback, useState } from "react";
 import { api, describeError, type Scope } from "../api/client";
 import { Result, useLoad } from "../components/Load";
+import { useUserNames } from "../components/UserName";
 import { EmptyState, ErrorText, Page } from "../components/ui";
 import { formatUtc } from "./investigationForm";
 
@@ -45,11 +46,12 @@ function PendingScope({ scope: s }: { scope: Scope }) {
       setState({ busy: false, failure: describeError(err) });
     }
   }
+  const name = useUserNames([s.requested_by]);
   return (
     <article className="panel" aria-label={`Scope ${s.scope_id}`}>
       <dl className="facts">
         <dt>Scope</dt><dd><code>{s.scope_id}</code> in case <code>{s.case_id}</code></dd>
-        <dt>Requested by</dt><dd><code>{s.requested_by}</code>, {formatUtc(s.requested_at)}</dd>
+        <dt>Requested by</dt><dd><span>{name(s.requested_by)}</span>, {formatUtc(s.requested_at)}</dd>
         <dt>Reason</dt><dd>{s.purpose}</dd>
         <dt>Subjects ({s.subject_ids.length})</dt><dd className="chip-row">{s.subject_ids.map((x) => <code key={x}>{x}</code>)}</dd>
         <dt>Sources</dt><dd className="chip-row">{s.source_ids.map((x) => <code key={x}>{x}</code>)}</dd>

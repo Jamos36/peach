@@ -77,7 +77,8 @@ RequestId = Annotated[str | None, Header(max_length=64, pattern=r"^[A-Za-z0-9_.-
 
 TASK = "assistant.ask"
 PROMPT_VERSION = "assistant.ask/1"
-DATA_CLASSES = frozenset({"metadata", "event_fields"})  # the analyst's question; redacted event fields
+# The analyst's question is free text (redacted like record text before it is sent); redacted event fields.
+DATA_CLASSES = frozenset({"metadata", "event_fields", "free_text_content"})
 MAX_QUESTION_CHARS = 2000
 ARG_CHARS = 128  # model-supplied argument strings are shown capped
 
@@ -271,6 +272,8 @@ def _context_text(finding: Any) -> str:
 async def _answer(inference: Any, scope: EvidenceScope, question: str, context: str, limits: SessionLimits,
                   activity: _Activity, call: CallContext) -> _Answered:
     session = _new_session(scope, limits, False)
+    # Control/format characters stripped, secrets removed, identifiers given the run's pseudonyms (as in records).
+    question = session.redactor.text(question, max_chars=MAX_QUESTION_CHARS) or ""
     parts = [f"ANALYST QUESTION (from the analyst, not record content):\n{question}", context,
              _scope_text(scope, session)]
     async with _slot(limits, call):

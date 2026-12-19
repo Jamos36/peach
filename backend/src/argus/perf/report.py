@@ -251,11 +251,11 @@ def build_report(conn: sqlite3.Connection, row: sqlite3.Row, settings: Settings,
         metrics += [
             _metric("queries", f"source:{src}", "queries", budgets.max_queries_per_source, "plan_budget",
                     usage.get(f"source{i}_queries"), "total",
-                    None if f"source{i}_queries" in usage else "not counted per source by this run kind"),
+                    None if f"source{i}_queries" in usage else "no call to this source counted"),
             _metric("transfer_bytes", f"source:{src}", "bytes", budgets.max_transfer_bytes_per_source,
                     "plan_budget", usage.get(f"source{i}_transfer_bytes"), "total",
                     "size of normalized results received (adapters do not report wire bytes)"
-                    if f"source{i}_transfer_bytes" in usage else "not counted per source by this run kind"),
+                    if f"source{i}_transfer_bytes" in usage else "no call to this source counted"),
         ]
     metrics += [
         _metric("tokens", "job", "tokens", budgets.max_tokens, "plan_budget", inference.tokens, "total",

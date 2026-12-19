@@ -53,6 +53,7 @@ FRAMEWORKS: tuple[Framework, ...] = ("attack", "atlas")
 TASK = "detection.mapping"
 PROMPT_VERSION = "detection.mapping/1"
 DATA_CLASSES = frozenset({"metadata", "event_fields"})
+COMMAND_DATA_CLASSES = DATA_CLASSES | {"command_text"}  # when any command-derived fact is sent
 MAPPABLE_KINDS = frozenset({"technique", "subtechnique"})
 
 Category = Literal["descriptive", "presence", "obfuscation", "context", "substantive"]
@@ -309,10 +310,15 @@ def model_input(ev: Evidence, active: dict[str, SnapshotRef | None]) -> str:
                       ensure_ascii=False)
 
 
+def data_classes(ev: Evidence) -> frozenset[str]:
+    """Declared data classes of a mapping request: command facts (shapes, flags, operators) are command text."""
+    return COMMAND_DATA_CLASSES if any(f.kind.startswith("command.") for f in ev.facts) else DATA_CLASSES
+
+
 async def ask_model(inference: Inference, ev: Evidence, active: dict[str, SnapshotRef | None], limits: Limits, *,
                     call: CallContext = INTERACTIVE) -> tuple[ModelOutput, ModelProvenance]:
     """One bounded call. Raises argus.inference InferenceError subclasses for the caller to report."""
-    result = await inference.run_structured(TASK, ModelOutput, [NOTICE, model_input(ev, active)], DATA_CLASSES,
+    result = await inference.run_structured(TASK, ModelOutput, [NOTICE, model_input(ev, active)], data_classes(ev),
                                             limits, prompt_version=PROMPT_VERSION, instructions=INSTRUCTIONS,
                                             call=call)
     return result.output, result.provenance

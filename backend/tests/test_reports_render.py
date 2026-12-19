@@ -9,7 +9,16 @@ import pytest
 
 from argus.contracts import Interval
 from argus.reports import model as rm
-from argus.reports.render import CSP, csv_cell, md_escape, render, render_csv, render_html, render_md
+from argus.reports.render import (
+    CSP,
+    META_CSP,
+    csv_cell,
+    md_escape,
+    render,
+    render_csv,
+    render_html,
+    render_md,
+)
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
 EVIL = '<script>alert(1)</script>](javascript:alert(2)) =HYPERLINK("http://x.invalid")'
@@ -86,7 +95,10 @@ def test_html_is_escaped_self_contained_and_locked_down():
     out = render_html(build())
     assert "<script" not in out.lower() and "&lt;script&gt;" in out
     assert "<a " not in out and "<link" not in out and "<img" not in out and "url(" not in out
-    assert f'content="{CSP}"' in out and "default-src 'none'" in CSP and "script-src 'none'" in CSP
+    assert f'content="{META_CSP}"' in out and "default-src 'none'" in CSP and "script-src 'none'" in CSP
+    # frame-ancestors is honoured only as an HTTP header (downloads); in a <meta> browsers ignore it and log an error
+    # (browser e2e finding), so the embedded policy is the header policy without it.
+    assert "frame-ancestors" in CSP and "frame-ancestors" not in META_CSP and META_CSP in CSP
 
 
 @pytest.mark.parametrize("value", ["=1+1", "+1", "-1", "@SUM(A1)", "\t=1", "\r=1", "  =1", '=HYPERLINK("x")'])

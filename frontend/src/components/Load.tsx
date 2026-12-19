@@ -23,12 +23,21 @@ export function useLoad<T>(fn: (signal: AbortSignal) => Promise<T>): [Load<T>, (
 
 export function Result<T>({ load, retry, children }: { load: Load<T>; retry: () => void; children: (v: T) => ReactNode }) {
   if (load.state === "loading") return <p className="muted" aria-busy="true">Checking…</p>;
-  if (load.state === "error")
+  if (load.state === "error") {
+    const err = describeError(load.error);
+    // A permission refusal does not change on retry: say so instead of offering one.
+    if (err.code === "forbidden")
+      return (
+        <p className="error-text" role="alert">
+          Your account's roles do not allow this. <ErrorText error={err} />
+        </p>
+      );
     return (
       <p className="error-text" role="alert">
-        <ErrorText error={describeError(load.error)} />{" "}
+        <ErrorText error={err} />{" "}
         <button type="button" className="link-button" onClick={retry}>Retry</button>
       </p>
     );
+  }
   return <>{children(load.value)}</>;
 }

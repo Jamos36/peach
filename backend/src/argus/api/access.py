@@ -5,7 +5,7 @@ import sqlite3
 from datetime import timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import Field
 
 from argus.auth import (
@@ -280,7 +280,7 @@ def _refuse(conn: sqlite3.Connection, who: Principal, action: str, user_id: str,
 @router.post("/admin/users", status_code=201)
 def add_user(body: NewUser, conn: Conn, who: UsersAdmin) -> UserView:
     try:
-        user_id = create_user(conn, body.username, body.password, set(body.roles))
+        user_id = create_user(conn, body.username, body.password, set(body.roles), must_change_password=True)
     except sqlite3.IntegrityError:
         raise ApiError(409, "username_taken", "username already exists") from None
     except RoleConflict:
@@ -386,3 +386,26 @@ def put_source(source_id: str, body: SourceConfig, conn: Conn,
     save_source(conn, body)
     audit(conn, who.user_id, "source.save", "source", source_id, "saved")
     return body
+
+
+# User names (browser e2e finding) ---------------------------------------------------------------------------
+
+# Roles whose pages show who authored, approved or requested something (rule revisions and approvals, pending
+# scopes, rollout) by account id. Names only; nothing else about an account.
+NAME_READERS = frozenset({"rules.read", "rules.pause", "scopes.approve", "admin.users"})
+
+
+class UserNames(Contract):
+    names: dict[str, str]  # user id -> username, for the requested ids that exist
+
+
+@router.get("/users/names")
+def user_names(conn: Conn, who: CurrentPrincipal,
+               ids: Annotated[tuple[str, ...], Query(alias="id", max_length=100)] = ()) -> UserNames:
+    if not NAME_READERS & set(who.permissions):
+        raise ApiError(403, "forbidden", "permission required", {"permission": sorted(NAME_READERS)})
+    wanted = tuple(set(ids))
+    if not wanted:
+        return UserNames(names={})
+    rows = conn.execute(f"SELECT id, username FROM users WHERE id IN ({','.join('?' * len(wanted))})", wanted).fetchall()
+    return UserNames(names={r[0]: r[1] for r in rows})

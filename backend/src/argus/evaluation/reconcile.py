@@ -18,7 +18,8 @@ is omitted and carries a cause:
                       invalid_outside_scope / invalid_wrong_source), or the run failed resolving identities
     timezone_boundary rows outside their UTC day window (invalid_outside_window)
     truncation        a bound or budget cut the source's answer
-    retention         before the source's retention floor
+    retention         before the source's retention floor, or outside a file export's declared covered period
+                      (outside_export_period)
     run_stopped       the run was paused, cancelled or failed before the window (code: the job's error code)
     pending           the run has not reached the window yet
     unknown           not determinable from the record (never guessed)
@@ -47,7 +48,7 @@ from argus.contracts import Contract, Interval, JobState, RunPlan, UtcDatetime
 from argus.db import get_source
 from argus.identity import Directory, scope_aliases
 from argus.jobs.budgets import effective_budgets
-from argus.pipeline.runner import BEFORE_RETENTION, day_windows
+from argus.pipeline.runner import BEFORE_RETENTION, OUTSIDE_EXPORT_PERIOD, day_windows
 
 Cause = Literal["budget", "source_failure", "unauthorized", "missing_fields", "attribution", "timezone_boundary",
                 "truncation", "retention", "snapshot_change", "run_stopped", "pending", "unknown"]
@@ -137,7 +138,7 @@ def cause_of(state: str, reason: str | None) -> str:
         return "timezone_boundary"
     if state == "truncated" or reason == "source_truncated":
         return "truncation"
-    if reason == BEFORE_RETENTION:
+    if reason in (BEFORE_RETENTION, OUTSIDE_EXPORT_PERIOD):
         return "retention"
     if state == "unauthorized":
         return "unauthorized"

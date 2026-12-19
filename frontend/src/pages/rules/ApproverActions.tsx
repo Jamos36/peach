@@ -6,26 +6,30 @@
 import { useCallback, useId, useState, type FormEvent, type ReactNode } from "react";
 import { describeError } from "../../api/client";
 import { rollout, type Activation } from "../../api/rollout";
-import { rules, type Revision, type WorkflowRevision } from "../../api/rules";
+import { rules, type ReplaySummary, type Revision, type WorkflowRevision } from "../../api/rules";
 import { useCan, useUser } from "../../auth";
 import { Result, useLoad } from "../../components/Load";
 import { ErrorText } from "../../components/ui";
+import { formatUtc } from "../investigationForm";
 
 type Failure = ReturnType<typeof describeError>;
 
 function useAction() {
   const [state, setState] = useState<{ busy: boolean; failure?: Failure; done?: string }>({ busy: false });
-  const run = (fn: () => Promise<unknown>, done: string, after?: () => void) => {
+  // `after` gets the confirmation: the control that ran may unmount when the parent reloads, so the parent keeps it.
+  const run = (fn: () => Promise<unknown>, done: string, after?: (done: string) => void) => {
     setState({ busy: true });
-    fn().then(() => { setState({ busy: false, done }); after?.(); },
+    fn().then(() => { setState({ busy: false, done }); after?.(done); },
               (err: unknown) => setState({ busy: false, failure: describeError(err) }));
   };
   return [state, run] as const;
 }
 
-function Outcome({ state }: { state: { failure?: Failure; done?: string } }) {
+/** Refusals stay with the control; confirmations go to RuleApproverActions (`after(done)`), because a decided
+ *  revision's control unmounts when the revisions reload. */
+function Outcome({ state, confirm = false }: { state: { failure?: Failure; done?: string }; confirm?: boolean }) {
   if (state.failure) return <p className="error-text" role="alert"><ErrorText error={state.failure} /></p>;
-  if (state.done) return <p className="notice" role="status">{state.done}</p>;
+  if (confirm && state.done) return <p className="notice" role="status">{state.done}</p>;
   return null;
 }
 
@@ -35,13 +39,16 @@ export const rolloutApproved = (r: Revision) =>
 
 const list = (text: string) => text.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
 
-export function RuleApproverActions({ revisions, replayIds, onChanged }: {
-  revisions: Revision[]; replayIds: string[]; onChanged: () => void;
-}) {
+export function RuleApproverActions({ revisions, onChanged }: { revisions: Revision[]; onChanged: () => void }) {
   const canApprove = useCan("rules.approve");
   const canRollout = useCan("rules.rollout");
   const me = useUser()?.user_id ?? null;
+  const [notice, setNotice] = useState<string | null>(null);
   if (!canApprove && !canRollout) return null;
+  const changed = (done?: string) => {
+    setNotice(done ?? null);
+    onChanged();
+  };
   const ruleId = revisions[0]!.rule_id;
   const mine = (r: Revision) => me !== null && r.author === me;
   const proposed = revisions.filter((r) => r.state === "proposed");
@@ -49,6 +56,7 @@ export function RuleApproverActions({ revisions, replayIds, onChanged }: {
   return (
     <section className="panel approver-actions" aria-labelledby="rule-approver-h">
       <h2 id="rule-approver-h">Approver actions</h2>
+      {notice && <p className="notice" role="status">{notice}</p>}
       <p className="hint">
         Each approval binds the exact revision hash shown; editing the rule makes a new revision that needs a fresh
         approval. You cannot approve a revision you authored. Nothing here creates or publishes an alert.
@@ -58,17 +66,17 @@ export function RuleApproverActions({ revisions, replayIds, onChanged }: {
           {[...proposed, ...shadowed].filter(mine).map((r) => (
             <p key={`own-${r.revision}`} className="muted">You authored revision {r.revision}; another approver must decide it.</p>
           ))}
-          {proposed.filter((r) => !mine(r)).map((r) => <ShadowApproval key={r.revision} r={r} onChanged={onChanged} />)}
-          {shadowed.filter((r) => !mine(r)).map((r) => <RolloutApproval key={r.revision} r={r} replayIds={replayIds} onChanged={onChanged} />)}
+          {proposed.filter((r) => !mine(r)).map((r) => <ShadowApproval key={r.revision} r={r} onChanged={changed} />)}
+          {shadowed.filter((r) => !mine(r)).map((r) => <RolloutApproval key={r.revision} r={r} onChanged={changed} />)}
           {proposed.length + shadowed.length === 0 && <p className="muted">No revision is waiting for a shadow or limited rollout approval.</p>}
         </>
       )}
-      {canRollout && <ActivationControls ruleId={ruleId} revisions={revisions} onChanged={onChanged} />}
+      {canRollout && <ActivationControls ruleId={ruleId} revisions={revisions} onChanged={changed} />}
     </section>
   );
 }
 
-function ShadowApproval({ r, onChanged }: { r: Revision; onChanged: () => void }) {
+function ShadowApproval({ r, onChanged }: { r: Revision; onChanged: (done?: string) => void }) {
   const [state, run] = useAction();
   return (
     <div className="form-actions">
@@ -92,7 +100,47 @@ function Field({ id, label, hint, children }: { id: string; label: string; hint?
   );
 }
 
-function RolloutApproval({ r, replayIds, onChanged }: { r: Revision; replayIds: string[]; onChanged: () => void }) {
+/** Why a replay cannot be the limited-rollout evidence (the server checks again), or null. */
+function unusable(x: ReplaySummary): string | null {
+  if (!x.current) return "replayed an earlier hash";
+  if (x.forecast.state !== "available" || x.forecast.max_per_day === null) return "no forecast (insufficient coverage)";
+  return null;
+}
+
+function ReplayChoice({ ruleId, revision, value, onChange }: {
+  ruleId: string; revision: number; value: string; onChange: (id: string) => void;
+}) {
+  const [load, retry] = useLoad(useCallback((s: AbortSignal) => rules.replays(ruleId, revision, s), [ruleId, revision]));
+  return (
+    <fieldset className="field field-wide" aria-label="Replay evidence">
+      <legend>Replay evidence</legend>
+      <Result load={load} retry={retry}>
+        {(xs) => xs.length === 0 ? <p className="muted">No unexpired replay of this revision. An analyst replays it on completed runs first.</p> : (
+          <ul className="plain run-choice">
+            {xs.map((x) => {
+              const why = unusable(x);
+              const f = x.forecast;
+              return (
+                <li key={x.replay_id}>
+                  <label className="checkbox">
+                    <input type="radio" name={`replay-${ruleId}-${revision}`} value={x.replay_id} disabled={why !== null}
+                           checked={value === x.replay_id} onChange={() => onChange(x.replay_id)} />
+                    Replay by {x.requested_by}, {formatUtc(x.created_at)}: {x.runs} run{x.runs === 1 ? "" : "s"}, {x.examined_days} examined
+                    days, {x.matches} matches, {x.would_alert} would-be alerts;{" "}
+                    {why ?? `forecast busiest day ${f.max_per_day}, mean ${f.mean_per_day} per day over ${f.examined_days} days`}
+                    {" "}<code title={x.replay_id}>{x.replay_id.slice(0, 12)}</code>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Result>
+    </fieldset>
+  );
+}
+
+function RolloutApproval({ r, onChanged }: { r: Revision; onChanged: (done?: string) => void }) {
   const id = useId();
   const [hashValue, setHash] = useState(r.content_hash);
   const [replay, setReplay] = useState("");
@@ -123,11 +171,7 @@ function RolloutApproval({ r, replayIds, onChanged }: { r: Revision; replayIds: 
         <Field id={`${id}-hash`} label="Reviewed hash">
           <input id={`${id}-hash`} value={hashValue} spellCheck={false} onChange={(e) => setHash(e.target.value)} />
         </Field>
-        <Field id={`${id}-replay`} label="Replay id" hint={replayIds.length ? "Replays you ran on this page are suggested." : "From a replay of this revision."}>
-          <input id={`${id}-replay`} value={replay} spellCheck={false} list={`${id}-replays`} aria-describedby={`${id}-replay-hint`}
-                 onChange={(e) => setReplay(e.target.value)} />
-          <datalist id={`${id}-replays`}>{replayIds.map((x) => <option key={x} value={x} />)}</datalist>
-        </Field>
+        <ReplayChoice ruleId={r.rule_id} revision={r.revision} value={replay} onChange={setReplay} />
         <Field id={`${id}-cases`} label="Case ids (limited scope)" hint="Comma-separated.">
           <input id={`${id}-cases`} value={cases} spellCheck={false} aria-describedby={`${id}-cases-hint`} onChange={(e) => setCases(e.target.value)} />
         </Field>
@@ -149,13 +193,13 @@ function RolloutApproval({ r, replayIds, onChanged }: { r: Revision; replayIds: 
   );
 }
 
-function ActivationControls({ ruleId, revisions, onChanged }: { ruleId: string; revisions: Revision[]; onChanged: () => void }) {
+function ActivationControls({ ruleId, revisions, onChanged }: { ruleId: string; revisions: Revision[]; onChanged: (done?: string) => void }) {
   const id = useId();
   const [detail, reload] = useLoad(useCallback((s: AbortSignal) => rollout.detail(ruleId, s), [ruleId]));
   const [ceiling, setCeiling] = useState("");
   const [reason, setReason] = useState("");
   const [state, run] = useAction();
-  const after = () => { reload(); onChanged(); };
+  const after = (done?: string) => { reload(); onChanged(done); };
   const approved = revisions.filter(rolloutApproved);
   return (
     <div className="activation">
@@ -211,6 +255,7 @@ export function WorkflowApproval({ revisions, onChanged }: { revisions: Workflow
   const me = useUser()?.user_id ?? null;
   const [state, run] = useAction();
   const latest = revisions.at(-1);
+  if (state.done) return <Outcome state={state} confirm />;
   if (!canApprove || !latest || latest.state !== "proposed") return null;
   if (me !== null && latest.author === me)
     return <p className="muted">You authored revision {latest.revision}; another approver must decide it.</p>;

@@ -212,3 +212,85 @@ def test_preview_respects_sample_size_for_jsonl(tmp_path):
 def test_staged_copy_is_not_world_readable(tmp_path):
     staged = _stage(tmp_path, _original(tmp_path, "ts,subj\n"))
     assert stat.S_IMODE(os.stat(staged.path).st_mode) & 0o077 == 0
+
+
+# --- TOCTOU: open once, no symlink, regular file, inside import_dir (security review) ---------------------------
+
+
+def test_open_regular_refuses_symlink_fifo_and_outside_root(tmp_path):
+    from argus.adapters.file_export import open_regular
+
+    root, outside = tmp_path / "imports", tmp_path / "elsewhere"
+    root.mkdir()
+    outside.mkdir()
+    target = outside / "secret.csv"
+    target.write_text("ts,subj\n", encoding="utf-8")
+    (root / "link.csv").symlink_to(target)
+    with pytest.raises(FileRejected) as e:
+        open_regular(root / "link.csv", root)
+    assert e.value.reason == "not_a_regular_file"
+    (root / "sub").symlink_to(outside, target_is_directory=True)  # a swapped directory on the path
+    with pytest.raises(FileRejected) as e:
+        open_regular(root / "sub" / "secret.csv", root)
+    assert e.value.reason == "path_outside_import_dir"
+    os.mkfifo(root / "pipe.csv")
+    with pytest.raises(FileRejected) as e:
+        open_regular(root / "pipe.csv", root)  # never blocks on a FIFO
+    assert e.value.reason == "not_a_regular_file"
+    inside = root / "ok.csv"
+    inside.write_text("ts,subj\n", encoding="utf-8")
+    fd = open_regular(inside, root)
+    os.close(fd)
+
+
+def test_stage_reads_the_file_it_opened_even_if_the_path_is_swapped(tmp_path, monkeypatch):
+    """The copy comes from the descriptor opened once: replacing the path after the open is never read."""
+    from argus.adapters.file_export import staging
+
+    root = tmp_path / "imports"
+    root.mkdir()
+    original = root / "export.csv"
+    original.write_text("ts,subj\n2026-01-01T00:00:00Z,subj-a\n", encoding="utf-8")
+    real_open = staging.open_regular
+
+    def open_then_swap(path, within=None):
+        fd = real_open(path, within)
+        if path != original:
+            return fd
+        swapped = root / "swap.tmp"
+        swapped.write_text("ts,subj\n2026-01-01T00:00:00Z,subj-OTHER\n", encoding="utf-8")
+        os.replace(swapped, path)
+        return fd
+
+    monkeypatch.setattr(staging, "open_regular", open_then_swap)
+    staged = stage_file(original, settings=Settings(scratch_dir=tmp_path / "scratch", import_dir=root),
+                        run_id="run-1", source_id="src-1", bounds=BOUNDS)
+    assert b"subj-OTHER" not in staged.path.read_bytes() and b"subj-a" in staged.path.read_bytes()
+
+
+def test_stage_detects_in_place_change_during_copy(tmp_path):
+    original = _original(tmp_path, "ts,subj\n2026-01-01T00:00:00Z,subj-a\n")
+    original.chmod(0o644)
+
+    grown = []
+
+    def grow():  # once, after the first chunk was copied
+        if not grown:
+            grown.append(1)
+            with original.open("a", encoding="utf-8") as f:
+                f.write("2026-01-02T00:00:00Z,subj-b\n")
+
+    with pytest.raises(FileRejected) as e:
+        stage_file(original, settings=Settings(scratch_dir=tmp_path / "scratch"), run_id="run-1",
+                   source_id="src-1", bounds=BOUNDS, quota_check=grow)
+    assert e.value.reason == "original_changed_during_copy"
+
+
+def test_stage_refuses_file_outside_import_dir(tmp_path):
+    root = tmp_path / "imports"
+    root.mkdir()
+    original = _original(tmp_path, "ts,subj\n")
+    with pytest.raises(FileRejected) as e:
+        stage_file(original, settings=Settings(scratch_dir=tmp_path / "scratch", import_dir=root), run_id="run-1",
+                   source_id="src-1", bounds=BOUNDS)
+    assert e.value.reason == "path_outside_import_dir"

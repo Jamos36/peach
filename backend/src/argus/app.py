@@ -45,6 +45,7 @@ from argus.api import (
     timeline_routes,
     workspace_routes,
 )
+from argus.api.body_limit import BodyLimit
 from argus.auth import is_configured, issue_setup_token
 from argus.contracts import ErrorEnvelope
 from argus.db import Database
@@ -153,6 +154,8 @@ def create_app(settings: Settings | None = None, registry: ModuleRegistry | None
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    # Outermost (added last): bodies are capped before the setup gate, authentication and parsing (M8).
+    app.add_middleware(BodyLimit, max_bytes=settings.max_request_bytes)
     install_error_handlers(app)
     # runs before investigations: its fixed paths (/investigations/sources) precede /investigations/{job_id}.
     for module in (routes, access, scopes, runs, investigations, settings_routes, analytics_routes,

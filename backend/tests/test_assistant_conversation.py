@@ -37,10 +37,9 @@ class Script:
 
 
 class AskInference(Inference):
-    def __init__(self, script, scheduler=None):
+    def __init__(self, script, scheduler=None, classes=("metadata", "event_fields", "free_text_content")):
         provider = ModelProvider(id="prov-1", kind="openai_compatible", base_url="http://llm-a.internal",
-                                 assignments={"assistant.ask": "m-1"},
-                                 allowed_data_classes=("metadata", "event_fields"))
+                                 assignments={"assistant.ask": "m-1"}, allowed_data_classes=classes)
         super().__init__(Settings(), [provider], scheduler=scheduler)
         self.script = script
 
@@ -238,3 +237,27 @@ def test_finding_context_selects_its_run_and_is_named_to_the_model(tmp_path):
     other = e.c.post(f"{API}/assistant/ask", json={"case_id": e.case, "job_id": "job-other", "question": QUESTION,
                                                    "context": {"finding_id": fid}}, headers=e.h["user-a"])
     assert other.status_code == 404
+
+
+# Analyst text (M7) --------------------------------------------------------------------------------------------
+
+def test_question_is_declared_free_text_and_redacted_before_the_model(env):
+    """The analyst's question is free text: it is declared `free_text_content` and redacted like record text
+    (invisible characters stripped first, secrets removed, other identifiers pseudonymized)."""
+    seen = []
+
+    async def model(messages, info):
+        seen.append(str(messages[0]))
+        return ModelResponse(parts=[answer(())])
+
+    zwsp, secret = chr(0x200B), "pw-x9q7z"
+    question = f"{QUESTION} pass{zwsp}word={secret} other.person@corp.example"
+    env.app.state.inference_factory = lambda conn, s: AskInference(model)
+    body = {"case_id": env.case, "job_id": env.job, "question": question, "context": {}}
+    assert env.c.post(f"{API}/assistant/ask", json=body, headers=env.h["user-a"]).json()["state"] == "answer"
+    assert QUESTION in seen[0] and secret not in seen[0] and "other.person" not in seen[0]
+    assert zwsp not in seen[0] and "\\u200b" not in seen[0] and "[redacted-secret]" in seen[0]
+
+    env.app.state.inference_factory = lambda conn, s: AskInference(model, classes=("metadata", "event_fields"))
+    v = env.c.post(f"{API}/assistant/ask", json=body, headers=env.h["user-a"]).json()
+    assert (v["state"], v["reason"]) == ("failed", "data_class_not_allowed") and len(seen) == 1

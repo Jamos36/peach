@@ -7,7 +7,10 @@ every field is length-capped. Pseudonyms are stable within a session so the mode
 mapping back to real values never leaves the Redactor (citations use session event ids, not identities).
 """
 
+import hashlib
+import hmac
 import re
+import unicodedata
 from collections.abc import Iterable
 
 MARK = "[redacted-" + "secret]"  # split: keeps the hygiene scan quiet
@@ -16,17 +19,19 @@ _KEYWORDS = r"(?:password|passwd|pwd|pass|secret|token|api[_-]?key|apikey|access
             r"private[_-]?key|credentials?|session[_-]?id|sas|sig)"
 # Order matters: whole blocks first, then key/value forms, then bare token shapes.
 _SECRETS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)[A-Z ]*-----.*?(?:-----END [A-Z0-9 ]*-----|\Z)",
-                re.DOTALL), MARK),
+    (re.compile(r"-----BEGIN [A-Z0-9 ]{0,64}(?:PRIVATE KEY|CERTIFICATE)[A-Z ]{0,64}-----.*?"
+                r"(?:-----END [A-Z0-9 ]{0,64}-----|\Z)", re.DOTALL), MARK),
     (re.compile(r"(?i)\b(authorization\s*[:=]\s*)(?:(?:bearer|basic|negotiate|ntlm|token)\s+)?\S+"), r"\1" + MARK),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 " + MARK),
-    (re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/\s:@]*:[^/\s@]*@"), r"\1" + MARK + "@"),
-    (re.compile(r"(?i)(--?" + _KEYWORDS + r"[\w-]*)(?:\s+|=)(?!-)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1 " + MARK),
-    (re.compile(r"(?i)\b(" + _KEYWORDS + r"[\w-]*\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s;&,\"']+)"), r"\1" + MARK),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"), MARK),  # JWT
+    (re.compile(r"(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}://)[^/\s:@]*:[^/\s@]*@"), r"\1" + MARK + "@"),
+    (re.compile(r"(?i)(--?" + _KEYWORDS + r"[\w-]{0,32})(?:\s+|=)(?!-)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1 " + MARK),
+    (re.compile(r"(?i)\b(" + _KEYWORDS + r"[\w-]{0,32}\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s;&,\"']+)"),
+     r"\1" + MARK),
+    (re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"), MARK),  # JWT
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\b(?:gh[pousr]|glpat|xox[abprs])[-_][A-Za-z0-9_-]{10,}"), MARK),
     # Long mixed-case alphanumeric runs (keys, encoded blobs). Pure hex digests stay: they are useful evidence.
-    (re.compile(r"(?<![A-Za-z0-9+/_-])(?=[A-Za-z0-9+/_=-]*[a-z])(?=[A-Za-z0-9+/_=-]*[A-Z])(?=[A-Za-z0-9+/_=-]*\d)"
+    # The start is anchored after any run character (including `=`) so each run is scanned from one start only.
+    (re.compile(r"(?<![A-Za-z0-9+/_=-])(?=[A-Za-z0-9+/_=-]*[a-z])(?=[A-Za-z0-9+/_=-]*[A-Z])(?=[A-Za-z0-9+/_=-]*\d)"
                 r"[A-Za-z0-9+/_=-]{32,}"), MARK),
 )
 
@@ -38,10 +43,24 @@ _USER_KV = re.compile(r"(?i)\b((?:user(?:name)?|login|account|owner|uid|upn|sam(
                       r"(\"[^\"]+\"|'[^']+'|[^\s;&,]+)")
 _WELL_KNOWN_DOMAINS = frozenset({"authority", "builtin", "service"})  # NT AUTHORITY\SYSTEM and the like
 _IPV4 = re.compile(r"(?<![\d.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?![\d.])")
-_CONTROL = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u200b-\\u200f\\u202a-\\u202e\\u2066-\\u2069]")
+_ASCII_CONTROL = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f]")
+_KEEP = frozenset("\t\n")
+
+
+def strip_control[T: (str, None)](text: T) -> T:
+    """Text without control and format characters (Unicode categories Cc and Cf: NUL/escape/C1 controls, zero-width
+    characters, bidi overrides and isolates, soft hyphen, BOM, tag characters); tab and newline stay. Applied before
+    any redaction, so invisible characters cannot split a keyword or token out of a pattern's reach."""
+    if text is None:
+        return None
+    if text.isascii():
+        return _ASCII_CONTROL.sub("", text)
+    return "".join(ch for ch in text if ch in _KEEP or unicodedata.category(ch) not in ("Cc", "Cf"))
 
 
 def redact_secrets(text: str) -> str:
+    """Credentials replaced by MARK. Control/format characters are stripped first (`strip_control`)."""
+    text = strip_control(text)
     for pattern, repl in _SECRETS:
         text = pattern.sub(repl, text)
     return text
@@ -63,7 +82,7 @@ def category(value: str | None, max_chars: int = CATEGORY_CHARS) -> str | None:
     `other`. None stays None. Never returns record text beyond such a token."""
     if value is None:
         return None
-    v = _CONTROL.sub("", str(value)).strip()
+    v = strip_control(str(value)).strip()
     if not v:
         return None
     if (len(v) > max_chars or not _CATEGORY.fullmatch(v) or redact_secrets(v) != v or _OPAQUE.search(v)
@@ -72,13 +91,24 @@ def category(value: str | None, max_chars: int = CATEGORY_CHARS) -> str | None:
     return v
 
 
+_KEYED_TOKEN = re.compile(r"(?:id|ip|device|alias)-[0-9a-f]{8}(?:-\d+)?")
+
+
 class Redactor:
     """`keep`: the in-scope subject ids, shown verbatim. `aliases`: other in-scope subject references (directory
-    aliases), shown as `alias-N`. Everything else identifying is pseudonymized."""
+    aliases), shown as `alias-N`. Everything else identifying is pseudonymized.
 
-    def __init__(self, keep: Iterable[str], aliases: Iterable[str] = (), *, max_chars: int):
+    Without `key`, pseudonyms are session ordinals (`id-1`, `id-2`, ...). With `key` (a per-run secret,
+    `argus.inference.scoped.pseudonym_key`), a pseudonym is `kind-` plus 8 hex digits of an HMAC of the value, so
+    every session of the run (drafting, challenge, questions) gives a value the same pseudonym and claim text from
+    one session can be read in another; keyed pseudonyms met in text are kept as they are. Without the key the
+    value cannot be recovered or tested against guesses."""
+
+    def __init__(self, keep: Iterable[str], aliases: Iterable[str] = (), *, max_chars: int, key: bytes | None = None):
         self._keep = frozenset(keep)
+        self._key = key
         self._tokens: dict[tuple[str, str], str] = {}
+        self._issued: set[str] = set()
         self._counts: dict[str, int] = {}
         self.max_chars = max_chars
         for alias in sorted(set(aliases) - self._keep):
@@ -87,22 +117,32 @@ class Redactor:
     def pseudonym(self, value: str, kind: str = "id") -> str:
         if value in self._keep:
             return value
+        if self._key is not None and _KEYED_TOKEN.fullmatch(value):
+            return value  # already a pseudonym of this run
         folded = value.casefold()
         for k in ("alias", kind):  # an in-scope alias keeps its label wherever it appears
             if (k, folded) in self._tokens:
                 return self._tokens[(k, folded)]
         n = self._counts[kind] = self._counts.get(kind, 0) + 1
-        token = self._tokens[(kind, folded)] = f"{kind}-{n}"
+        if self._key is None:
+            token = f"{kind}-{n}"
+        else:
+            token = f"{kind}-" + hmac.new(self._key, f"{kind}\x00{folded}".encode(), hashlib.sha256).hexdigest()[:8]
+            if token in self._issued:  # 32-bit collision inside this session: keep the values apart
+                token += f"-{n}"
+        self._issued.add(token)
+        self._tokens[(kind, folded)] = token
         return token
 
     def subject(self, ref: str | None) -> str | None:
         return None if ref is None else self.pseudonym(ref, "alias")
 
-    def text(self, value: str | None) -> str | None:
-        """Secrets removed, identifiers pseudonymized, control characters dropped, length capped."""
+    def text(self, value: str | None, max_chars: int | None = None) -> str | None:
+        """Control/format characters dropped, then secrets removed, identifiers pseudonymized and the length capped
+        (`max_chars`, default the session's field cap)."""
         if value is None:
             return None
-        text = _CONTROL.sub("", redact_secrets(value))
+        text = redact_secrets(value)  # control/format characters stripped first
         text = _EMAIL.sub(lambda m: self.pseudonym(m.group(0)), text)
         text = _USER_KV.sub(lambda m: m.group(1) + self.pseudonym(m.group(2).strip("\"'")), text)
         text = _HOME.sub(lambda m: m.group(1) + self.pseudonym(m.group(2)), text)
@@ -112,6 +152,7 @@ class Redactor:
         for (kind, real), token in list(self._tokens.items()):
             if kind == "alias" and real in text.casefold():
                 text = re.sub(r"(?<![\w.-])" + re.escape(real) + r"(?![\w-])", token, text, flags=re.IGNORECASE)
-        if len(text) > self.max_chars:
-            text = text[: self.max_chars] + " [truncated]"
+        cap = self.max_chars if max_chars is None else max_chars
+        if len(text) > cap:
+            text = text[:cap] + " [truncated]"
         return text

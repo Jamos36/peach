@@ -202,6 +202,18 @@ class JobContext:
             raise ScratchQuotaExceeded(total, s.scratch_total_bytes, "total")
         return used
 
+    def scratch_headroom(self) -> tuple[int, int, str]:
+        """(bytes this job may still write, the quota that binds, "job" or "total"): the smaller of the per-job
+        quota minus this job's measured scratch and the total quota minus every job's measured scratch. Raises
+        ScratchQuotaExceeded when already over either (as check_scratch). Used to cap DuckDB temp files."""
+        s = self._worker.settings
+        used = self.check_scratch()
+        total = dir_bytes(Path(s.scratch_dir))
+        job_left, total_left = s.scratch_quota_bytes - used, s.scratch_total_bytes - total
+        if job_left <= total_left:
+            return max(0, job_left), s.scratch_quota_bytes, "job"
+        return max(0, total_left), s.scratch_total_bytes, "total"
+
     # Stop signals ---------------------------------------------------------------------------------------
 
     @property

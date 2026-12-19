@@ -166,8 +166,9 @@ def test_budget_revision_after_exhaustion_resumes_without_resetting_spent_counte
 
     b = _get(env, job, "budgets").json()
     assert (b["original"]["max_rows"], b["current"]["max_rows"], b["revision"], b["rows_spent"]) == (1, 1, 0, 1)
-    assert b["can_revise"] is True and b["sources"] == [{"source_id": "src-1", "queries": None,
-                                                         "transfer_bytes": None}]
+    # the single-source runner counts per-source spend too (browser e2e finding; was None: not counted)
+    assert b["can_revise"] is True and [(x["source_id"], x["queries"]) for x in b["sources"]] == [("src-1", 1)]
+    assert b["sources"][0]["transfer_bytes"] > 0
     bad = _patch(env, job, {"budgets": {"max_rows": 0}, "reason": "r", "expected_revision": 0})
     assert (bad.status_code, bad.json()["code"]) == (422, "budget_decrease")
     same = _patch(env, job, {"budgets": {"max_rows": 1}, "reason": "r", "expected_revision": 0})

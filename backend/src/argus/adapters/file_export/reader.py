@@ -6,6 +6,7 @@ Nothing read here is executed, rendered or logged.
 
 import csv
 import json
+import os
 from collections.abc import Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
@@ -16,7 +17,7 @@ from pydantic import Field
 from argus.contracts import Contract
 
 from .config import FileFormat, ImportBounds
-from .staging import FileRejected, StagedFile
+from .staging import FileRejected, StagedFile, open_regular
 
 Values = dict[str, object]
 Row = tuple[int, Values | None, str | None]  # (row number from 1, values, reject reason)
@@ -55,8 +56,10 @@ class RowReader:
         bounds: ImportBounds,
         columns: Iterable[str] = (),
         max_rows: int | None = None,
+        root: Path | None = None,
     ):
-        self.path, self.fmt, self.bounds = path, fmt, bounds
+        """`root`: the file must lie inside it when opened (in-place reads of the designated export)."""
+        self.path, self.fmt, self.bounds, self.root = path, fmt, bounds, root
         self.columns = set(columns)  # CSV header must contain these
         self.max_rows = bounds.max_rows if max_rows is None else min(max_rows, bounds.max_rows)
         self.header: tuple[str, ...] = ()
@@ -64,8 +67,9 @@ class RowReader:
 
     def __iter__(self) -> Iterator[Row]:
         n = 0
+        fd = open_regular(self.path, self.root)  # once, no symlink, regular file (FileRejected otherwise)
         try:
-            with self.path.open("rb") as fh:
+            with os.fdopen(fd, "rb") as fh:
                 items = self._json_array(fh) if self.fmt.kind == "json" else self._lines(fh)
                 for values, reason in items:
                     if n == self.max_rows:
@@ -209,7 +213,7 @@ def preview_fields(
     examples: int,
     max_value_chars: int,
 ) -> FieldPreview:
-    reader = RowReader(staged.path, fmt, bounds, max_rows=sample_rows)
+    reader = RowReader(staged.path, fmt, bounds, max_rows=sample_rows, root=staged.root)
     names: dict[str, None] = {}  # first appearance order (CSV: header order)
     kinds: dict[str, set[str]] = {}
     seen: dict[str, dict[str, None]] = {}  # distinct example texts, untruncated

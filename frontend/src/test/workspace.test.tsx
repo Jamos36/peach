@@ -55,6 +55,8 @@ afterEach(() => {
 describe("dashboard", () => {
   function stubDashboard(extra: Parameters<typeof stubApi>[0] = {}) {
     return stubApi({
+      // an analyst: every dashboard widget's list is readable (widgets follow permissions)
+      "/auth/me": { body: { user_id: "user-1", username: "user-a", roles: ["analyst"] } },
       "/modules": { body: modulesResponse([core, srcMod, alertsMod]) },
       "/workspace": { body: ws() },
       "/investigations": { body: [run("job-1", "running"), run("job-2", "paused", { reason: "budget_stop", error_code: "budget_exhausted" }),

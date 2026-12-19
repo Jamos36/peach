@@ -206,3 +206,121 @@ def test_refuse_and_withdraw(env):
     assert r.json()["state"] == "withdrawn"
     listed = env.c.get(f"{API}/cases/{env.case}/preservation-requests", headers=env.h["user-a"]).json()
     assert [x["state"] for x in listed] == ["refused", "withdrawn"]
+
+
+def _paused_authorize(env, monkeypatch, rid):
+    """Start an authorization that stops inside its source read; returns (in_read, release, thread, out)."""
+    import threading
+
+    from argus.api import cases_routes
+    real, in_read, release, out = cases_routes._lookup, threading.Event(), threading.Event(), {}
+
+    def slow(*a, **k):
+        if not in_read.is_set():  # only the first authorization pauses
+            in_read.set()
+            assert release.wait(10)
+        return real(*a, **k)
+
+    monkeypatch.setattr(cases_routes, "_lookup", slow)
+
+    def run():
+        out["a"] = authorize(env, rid)
+
+    t = threading.Thread(target=run)
+    t.start()
+    assert in_read.wait(10)
+    return release, t, out
+
+
+def test_refuse_during_an_authorization_cannot_leave_a_refused_request_with_an_excerpt(env, monkeypatch):
+    """Sentinel M1: the request is claimed before the source read, so a concurrent refusal finds it taken."""
+    finding(env)
+    rid = ask(env).json()["request_id"]
+    release, t, out = _paused_authorize(env, monkeypatch, rid)
+    try:
+        r = env.c.post(f"{API}/preservation-requests/{rid}/refuse", json={"note": "note-r"},
+                       headers=env.h["approver-1"])
+        assert r.status_code == 409 and r.json()["code"] == "not_pending"
+        listed = env.c.get(f"{API}/cases/{env.case}/preservation-requests", headers=env.h["user-a"]).json()
+        assert [x["state"] for x in listed] == ["authorizing"]
+        assert env.c.post(f"{API}/preservation-requests/{rid}/withdraw",
+                          headers=env.h["user-a"]).json()["code"] == "not_pending"
+    finally:
+        release.set()
+        t.join(30)
+    assert out["a"].status_code == 200 and out["a"].json()["state"] == "preserved"
+    assert retained(env) == 1
+
+
+def test_concurrent_authorizations_preserve_once(env, monkeypatch):
+    finding(env)
+    rid = ask(env).json()["request_id"]
+    release, t, out = _paused_authorize(env, monkeypatch, rid)
+    try:
+        r = authorize(env, rid)
+        assert r.status_code == 409 and r.json()["code"] == "not_pending"
+    finally:
+        release.set()
+        t.join(30)
+    assert out["a"].json()["state"] == "preserved" and retained(env) == 1
+
+
+def test_an_unexpected_error_after_the_claim_fails_the_request(env, monkeypatch):
+    from argus.api import cases_routes
+    finding(env)
+    rid = ask(env).json()["request_id"]
+
+    def boom(*a, **k):
+        raise RuntimeError("source exploded")
+
+    monkeypatch.setattr(cases_routes, "_lookup", boom)
+    from fastapi.testclient import TestClient
+    r = TestClient(env.app, raise_server_exceptions=False).post(
+        f"{API}/preservation-requests/{rid}/authorize", json={"note": "n"}, headers=env.h["approver-1"])
+    assert r.status_code == 500
+    with env.db.transaction() as conn:
+        row = conn.execute("SELECT state, failure_code FROM preservation_requests WHERE id = ?", (rid,)).fetchone()
+    assert tuple(row) == ("failed", "internal_error") and retained(env) == 0
+
+
+def test_decide_requires_the_request_still_pending(env):
+    finding(env)
+    rid = ask(env).json()["request_id"]
+    with env.db.transaction() as conn:
+        pv.decide(conn, rid, env.approver, "refused", note="n")
+        with pytest.raises(pv.PreservationRefused) as e:
+            pv.decide(conn, rid, env.approver, "refused", note="n")
+    assert e.value.code == "not_pending"
+
+
+def test_a_disabled_requester_fails_the_authorization(env):
+    """Sentinel L3: a disabled account is not a principal; its pending request fails cleanly."""
+    finding(env)
+    rid = ask(env).json()["request_id"]
+    with env.db.transaction() as conn:
+        conn.execute("UPDATE users SET disabled_at = '2026-01-01T00:00:00Z' WHERE id = ?", (env.a,))
+    r = authorize(env, rid)
+    assert r.status_code == 200 and r.json()["failure_code"] == "requester_lost_access" and retained(env) == 0
+
+
+@pytest.mark.parametrize("ch", ["\u200b", "\u2060", "\u00ad", "\u202e", "\ufeff"])
+def test_invisible_characters_are_stripped_before_secret_redaction(ch):
+    """M3: a zero-width/format character inside the keyword must not let the credential through."""
+    fields, _ = pv.excerpt_fields({"timestamp": "2026-01-04T00:00:00Z", "precision": "second",
+                                   "resource": f"cmd --pass{ch}word=pw-x9q7z"})
+    assert "pw-x9q7z" not in fields.resource and MARK in fields.resource and ch not in fields.resource
+
+
+def test_a_stale_claim_can_be_taken_over_and_the_old_holder_cannot_decide(env):
+    finding(env)
+    rid = ask(env).json()["request_id"]
+    with env.db.transaction() as conn:
+        first = pv.claim(conn, rid, env.approver)
+        with pytest.raises(pv.PreservationRefused):  # a live claim is not taken again
+            pv.claim(conn, rid, env.approver)
+        conn.execute("UPDATE preservation_requests SET decided_at = '2000-01-01T00:00:00.000000+00:00', "
+                     "state = 'authorizing' WHERE id = ?", (rid,))
+        second = pv.claim(conn, rid, env.approver)
+        with pytest.raises(pv.PreservationRefused):
+            pv.decide(conn, rid, env.approver, "preserved", claim=first)
+        assert pv.decide(conn, rid, env.approver, "failed", failure_code="x", claim=second).state == "failed"

@@ -1,7 +1,7 @@
 """Relationship analysis (14A): a case-scoped graph of one run, built in memory on demand and never stored.
 
     frame = resolve_events(events, namespaces, directory, plan.subject_ids, cfg)   # live scoped reads
-    graph = build(frame, cfg, subjects=plan.subject_ids, interval=plan.interval, salt=plan.run_id,
+    graph = build(frame, cfg, subjects=plan.subject_ids, interval=plan.interval, salt=run_key(settings, run_id, "graph"),
                   derived_from=..., review=stored 12A AIReview | None, correlations=stored 09A summaries)
     view = neighborhood(graph, cfg, anchor, depth, kinds)   # bounded; nodes, edges, shared context, table, truncation
 

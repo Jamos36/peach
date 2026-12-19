@@ -72,10 +72,9 @@ class Script:
 
 
 class ScriptedInference(Inference):
-    def __init__(self, script: Script):
+    def __init__(self, script: Script, classes=("metadata", "event_fields", "command_text")):
         provider = ModelProvider(id="prov-1", kind="openai_compatible", base_url="http://llm-a.internal",
-                                 assignments={"detection.mapping": "m-1"},
-                                 allowed_data_classes=("metadata", "event_fields"))
+                                 assignments={"detection.mapping": "m-1"}, allowed_data_classes=classes)
         super().__init__(Settings(), [provider])
         self.script = script
 
@@ -304,3 +303,13 @@ def test_gates_config_module_and_case_membership(env):
     states = env.app.state.registry.states
     states["frameworks"] = states["frameworks"].model_copy(update={"status": ModuleStatus.disabled})
     assert suggest(env, fid).status_code == 424
+
+
+def test_command_facts_need_a_route_approved_for_command_text(env):
+    """M6: a finding with command facts declares command_text; a route without it is refused before any I/O."""
+    env.app.state.inference_factory = lambda conn, settings: ScriptedInference(env.script,
+                                                                              classes=("metadata", "event_fields"))
+    r = suggest(env, finding(env, "fnd-1", 0), model="true").json()
+    assert any(f["fact_id"].startswith("command.") for f in r["facts"])
+    assert r["model"]["state"] != "abstained" and "data_class_not_allowed" in str(r["model"])
+    assert env.script.seen == []

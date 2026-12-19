@@ -59,12 +59,10 @@ from argus.contracts import (
     CoverageState,
     Estimate,
     Interval,
-    Page,
     SourceRequest,
 )
 from argus.settings import Settings
 from argus.worker import (
-    BudgetExhausted,
     JobContext,
     JobPaused,
     JobStop,
@@ -78,8 +76,9 @@ from .features import ACTION_DAYS, SUBJECT_DAYS, commit_window, write_window
 from .runner import (
     BEFORE_RETENTION,
     Binder,
-    PageHooks,
     SourceBinding,
+    SourceBudgetExhausted,
+    SourceSpend,
     bind,
     commit_before_retention,
     day_windows,
@@ -111,12 +110,6 @@ class SupportsSnapshot(Protocol):
     """
 
     async def snapshot(self, request: SourceRequest) -> str | None: ...
-
-
-class SourceBudgetExhausted(BudgetExhausted):
-    def __init__(self, source_id: str, budget: str):
-        super().__init__()
-        self.source_id, self.budget = source_id, budget
 
 
 @dataclass(frozen=True)
@@ -257,7 +250,6 @@ class _Source:
     plan_estimate: Estimate | None = None
     failed: int = 0
     incomplete: int = 0
-    _more_pages: bool = True
     quota_bytes: int | None = None  # per-job scratch quota (caps DuckDB temp files)
     page_rows: int | None = None  # rows requested per page (19B); None: batch_rows
     floor: datetime | None = None  # retention floor reported by the source (04D)
@@ -266,7 +258,7 @@ class _Source:
         self.caps = self.binding.adapter.capabilities()
         snap = getattr(self.binding.adapter, "snapshot", None)
         self.snap: Callable[[SourceRequest], Awaitable[str | None]] | None = snap if callable(snap) else None
-        self.q_name, self.b_name = f"source{self.index}_queries", f"source{self.index}_transfer_bytes"
+        self.spend = SourceSpend(self.ctx, self.source_id, self.index)
 
     # --- budget, throttle and calls ---------------------------------------------------------------------
 
@@ -276,19 +268,13 @@ class _Source:
         return min(rows, self.caps.max_page_size or rows)
 
     def _left(self) -> int | None:
-        cap = self.ctx.plan.budgets.max_queries_per_source
-        return None if cap is None else cap - self.ctx.spent(self.q_name)
+        return self.spend.queries_left()
 
     def _query(self) -> None:
         """Admit one source call: refuse it when a budget is spent, wait for the throttle, spend one query."""
-        b = self.ctx.plan.budgets
-        if (left := self._left()) is not None and left <= 0:
-            raise SourceBudgetExhausted(self.source_id, "queries")
-        if b.max_transfer_bytes_per_source is not None and \
-                self.ctx.spent(self.b_name) >= b.max_transfer_bytes_per_source:
-            raise SourceBudgetExhausted(self.source_id, "transfer_bytes")
+        self.spend.check()
         self.throttle.wait()
-        self.ctx.spend(self.q_name, 1)
+        self.spend.query()
 
     def _call(self, make: Callable[[], Awaitable[T]], size: Callable[[T], int],
               stage: str = "retrieval.call") -> T:
@@ -306,7 +292,7 @@ class _Source:
                     continue
                 raise
             self.throttle.succeeded()
-            self.ctx.spend(self.b_name, size(result))
+            self.spend.transferred(size(result))
             return result
         raise AssertionError("unreachable")
 
@@ -467,9 +453,9 @@ class _Source:
         self.stats["split"] += pw.parts > 1
         budget = row_budget(self.ctx)
         self.ctx.spend("source_requests", 1)
-        self._more_pages = True
-        hooks = PageHooks(before_page=self._before_page, after_page=self._after_page,
-                          on_error=lambda e: is_backoff(e) and self.throttle.signal())
+        # budget check, throttle, one query per page fetch that contacts the source, page bytes (SourceSpend)
+        hooks = self.spend.page_hooks(before=self.throttle.wait, after=lambda _page: self.throttle.succeeded(),
+                                      on_error=lambda e: is_backoff(e) and self.throttle.signal())
         scan = scan_window(self.ctx, b, w, f"s{self.index}w{n}", self.batch_rows, self.memory_bytes, budget,
                            hooks, snapshot=label, plan_reason=pw.reason, quota_bytes=self.quota_bytes,
                            page_rows=self.page_rows)
@@ -482,16 +468,6 @@ class _Source:
         self.incomplete += scan.gaps
         commit_window(self.ctx, w, {**scan.meta, **flags}, scan.subject_days, scan.action_days, scan.process_days,
                       cursor=cursor)
-
-    def _before_page(self) -> None:
-        # a page without next_cursor was the last one: the closing fetch makes no source call
-        if self._more_pages:
-            self._query()
-
-    def _after_page(self, page: Page) -> None:
-        self._more_pages = page.next_cursor is not None
-        self.throttle.succeeded()
-        self.ctx.spend(self.b_name, len(page.model_dump_json()))
 
 
 def _cancellable_sleep(ctx: JobContext) -> Callable[[float], None]:

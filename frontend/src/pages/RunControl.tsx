@@ -263,7 +263,7 @@ function BudgetBody({ view, onRevised }: { view: BudgetsView; onRevised: () => v
           </tbody>
         </table>
       )}
-      <p className="hint">Unknown: this run kind does not count that figure per source. The plan's limits and hash never change; revisions apply when the run next starts.</p>
+      <p className="hint">Unknown: no call to that source has been counted for this run yet. The plan's limits and hash never change; revisions apply when the run next starts.</p>
       {view.can_revise ? <RevisionForm view={view} onRevised={onRevised} /> : (
         <p className="muted">{view.state === "running" ? "Pause the run to revise its budgets." : "The run has ended; its budgets can no longer change."}</p>
       )}

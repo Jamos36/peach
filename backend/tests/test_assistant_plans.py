@@ -44,10 +44,10 @@ class Script:
 
 
 class ScriptedInference(Inference):
-    def __init__(self, script, assignments=None):
+    def __init__(self, script, assignments=None, classes=("metadata", "identity", "free_text_content")):
         provider = ModelProvider(id="prov-1", kind="openai_compatible", base_url="http://llm-a.internal",
                                  assignments=assignments if assignments is not None else {"assistant.plan": "m-1"},
-                                 allowed_data_classes=("metadata",))
+                                 allowed_data_classes=classes)
         super().__init__(Settings(), [provider])
         self.script = script
 
@@ -304,3 +304,20 @@ def test_unconfigured_route_or_config_reports_unavailable(env):
     assert (r.json()["state"], r.json()["reason"]) == ("unavailable", "config_unset")
     est, run = wizard(env)
     assert est.status_code == 200 and run.status_code == 201
+
+
+def test_request_and_case_title_are_declared_and_redacted_before_the_model(env):
+    """M7: the plan request carries analyst free text, the case title and subject ids: it declares identity and
+    free_text_content, and analyst text is redacted (invisible characters stripped first) before it is sent."""
+    zwsp, secret = chr(0x200B), "pw-x9q7z"
+    with env.app.state.db.transaction() as conn:
+        conn.execute("UPDATE cases SET title = ? WHERE id = ?", (f"case-1 to{zwsp}ken={secret}", env.case))
+    view, script = ask(env, draft(env), request=f"request-1 subj-a pass{zwsp}word={secret}")
+    assert view["state"] == "proposal", view
+    assert secret not in script.seen[0] and zwsp not in script.seen[0] and "\\u200b" not in script.seen[0]
+    assert "request-1 subj-a" in script.seen[0] and "case-1" in script.seen[0]
+
+    script = Script(draft(env))
+    env.app.state.inference_factory = lambda conn, s: ScriptedInference(script, classes=("metadata",))
+    r = env.c.post(f"{API}/assistant/plan", json={"case_id": env.case, "request": "request-1"}, headers=env.h["user-a"])
+    assert r.json()["reason"] == "data_class_not_allowed" and script.seen == []

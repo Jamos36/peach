@@ -74,6 +74,16 @@ describe("pending scopes", () => {
     expect(fn.mock.calls.some(([u, i]) => String(u).endsWith("/cases/case-1/scopes/scp-1/approve") && i?.method === "POST")).toBe(true);
   });
 
+  it("names the requester instead of showing the account id (browser e2e finding)", async () => {
+    stubApi({
+      "/auth/me": { body: approver }, "/modules": { body: modulesResponse([core]) }, "/scopes/pending": { body: [SCOPE] },
+      "/users/names?id=user-a": { body: { names: { "user-a": "analyst-1" } } },
+    });
+    renderAt("/scopes");
+    const item = await screen.findByRole("article", { name: "Scope scp-1" });
+    expect(await within(item).findByText("analyst-1")).toBeTruthy();
+  });
+
   it("explains a refused self-approval", async () => {
     stubApi({
       "/auth/me": { body: approver }, "/modules": { body: modulesResponse([core]) },
@@ -90,5 +100,34 @@ describe("pending scopes", () => {
     stubApi({ "/auth/me": { body: approver }, "/modules": { body: modulesResponse([core]) }, "/scopes/pending": { body: [] } });
     renderAt("/scopes");
     expect(await screen.findByText("No scopes awaiting your decision")).toBeTruthy();
+  });
+});
+
+describe("role-aware dashboard (browser e2e finding)", () => {
+  const admin = { user_id: "user-1", username: "admin-1", roles: ["admin"], permissions: [
+    "admin.settings", "admin.sources", "admin.users", "cases.assign_owner", "rules.pause", "sources.read"] };
+  const alerts = mod("alerts", { provides: ["alerts.manual"] });
+  const called = (fn: ReturnType<typeof stubApi>, path: string) =>
+    fn.mock.calls.some(([u]) => String(u).replace(/\?.*$/, "").endsWith(path));
+
+  it("shows an admin only the widgets its permissions can load and never requests case data", async () => {
+    const fn = stubApi({ "/auth/me": { body: admin }, "/modules": { body: modulesResponse([core, source, alerts]) },
+                         "/sources/status": { body: [] } });
+    renderAt("/");
+    await screen.findByRole("heading", { level: 1, name: "Overview" });
+    expect(await screen.findByRole("heading", { name: "Source status" })).toBeTruthy();
+    for (const name of ["My open investigations", "Runs needing attention", "Alert queue", "Findings awaiting a decision"])
+      expect(screen.queryByRole("heading", { name })).toBeNull();
+    for (const path of ["/investigations", "/alerts", "/cases"]) expect(called(fn, path)).toBe(false);
+  });
+
+  it("shows an approver no investigation, alert, finding or source widget", async () => {
+    const fn = stubApi({ "/auth/me": { body: approver }, "/modules": { body: modulesResponse([core, source, alerts]) } });
+    renderAt("/");
+    await screen.findByRole("heading", { level: 1, name: "Overview" });
+    expect(await screen.findByRole("heading", { name: "Bookmarks" })).toBeTruthy();
+    for (const name of ["My open investigations", "Alert queue", "Findings awaiting a decision", "Source status"])
+      expect(screen.queryByRole("heading", { name })).toBeNull();
+    for (const path of ["/investigations", "/alerts", "/cases", "/sources/status"]) expect(called(fn, path)).toBe(false);
   });
 });

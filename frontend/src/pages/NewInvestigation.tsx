@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   api,
@@ -133,6 +133,7 @@ function SingleSourceForm({ guided = false }: { guided?: boolean }) {
   const [values, setValues] = useState<FormValues>(emptyForm);
   const [scopes, setScopes] = useState<Load<Scope[]> | null>(null);
   const [scopesAttempt, setScopesAttempt] = useState(0);
+  const scopesCase = useRef("");
   const [shown, setShown] = useState(false);
   const [estimate, setEstimate] = useState<{ draftKey: string; view: EstimateView; launchKey: string } | null>(null);
   const [busy, setBusy] = useState<"estimate" | "launch" | null>(null);
@@ -142,7 +143,11 @@ function SingleSourceForm({ guided = false }: { guided?: boolean }) {
   useEffect(() => {
     if (!values.caseId) return setScopes(null);
     const ctrl = new AbortController();
-    setScopes({ state: "loading" });
+    // A reload of the same case (after a scope request) keeps the current list shown, so the request form and its
+    // confirmation stay mounted; another case starts from loading.
+    const caseId = values.caseId;
+    setScopes((prev) => (prev?.state === "ok" && scopesCase.current === caseId ? prev : { state: "loading" }));
+    scopesCase.current = caseId;
     api.caseScopes(values.caseId, ctrl.signal).then(
       (value) => setScopes({ state: "ok", value }),
       (error: unknown) => !ctrl.signal.aborted && setScopes({ state: "error", error }),

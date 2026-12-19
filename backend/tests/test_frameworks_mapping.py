@@ -277,3 +277,32 @@ def test_a_fact_folded_into_other_is_never_a_basis(cat):
     assert ids(r) == []
     assert {(x.source, x.reason) for x in r.rejected} == {("rule", "insufficient_evidence"),
                                                            ("model", "insufficient_evidence")}
+
+
+def test_command_facts_are_sent_as_command_text_and_carry_no_attached_values():
+    """M6: shapes reduce `-pVALUE` to the flag and any command-derived fact declares the command_text class."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from argus.frameworks.mapping import ask_model
+
+    secret = "Hun" + "ter2pw"
+    def launch(cmd):
+        return parse_launch(LaunchRecord(record_id="rec-1", command_line=cmd), CommandConfig(
+            max_chars=4096, max_tokens=64, max_nesting=2, max_lineage_depth=4, max_parent_age=timedelta(days=1),
+            long_command_chars=1000, min_base64_chars=40, min_obfuscation_hits=2))
+
+    facts = command_facts(launch(f"7z.exe a -p{secret} out.7z")) + command_facts(launch("mysql -uroot db-1"))
+    assert {"command.shape=7z <arg> -p <value> <arg>", "command.shape=mysql -u <value> <arg>"} <= \
+        {f.fact_id for f in facts}
+    assert all(secret not in f.fact_id and "root" not in f.fact_id for f in facts)
+    seen = []
+
+    class Fake:
+        async def run_structured(self, task, out, parts, classes, limits, **kw):
+            seen.append(set(classes))
+            return SimpleNamespace(output=None, provenance=None)
+
+    asyncio.run(ask_model(Fake(), evidence(facts), {}, None))
+    asyncio.run(ask_model(Fake(), evidence([SIG, DEV]), {}, None))
+    assert seen == [{"metadata", "event_fields", "command_text"}, {"metadata", "event_fields"}]

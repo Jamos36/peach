@@ -86,10 +86,25 @@ result therefore does not depend on dialect date functions or the session time z
 is `truncated`.
 
 The cursor holds the last row's raw timestamp, tiebreaker and rows emitted so far. It is tied to the request scope
-and the view version, signed with the deployment cursor key (`<state_dir>/cursor.key`) so the row count cannot be
+and the view version, signed with the deployment cursor key (`<state_dir>/cursor.key`, HMAC domain `argus.cursor.v1\0`) so the row count cannot be
 reset to escape a budget (an edited cursor is `cursor_invalid`), and stays valid across rows that share a
 timestamp. Evidence lookup never widens scope: a key outside
 the requested subjects or interval returns `not_found`.
+
+## Permission denials (04D)
+
+A driver error that is a permission or login denial becomes `unauthorized` (coverage `unauthorized`, health
+`unauthorized`, evidence `unauthorized`) instead of `query_failed` / `connect_failed`. Only code fields are read,
+never the message text (which may echo values), and the stored detail is the exception class name:
+
+| Driver | Field | Denial codes |
+|---|---|---|
+| psycopg (PostgreSQL) | `e.sqlstate` | `42501` insufficient_privilege, `28000` / `28P01` invalid authorization |
+| pymysql (MySQL) | `e.args[0]` (errno) | `1142` / `1143` table / column access denied, `1044` database access denied, `1045` login denied |
+| pyodbc (SQL Server) | `e.args[0]` (SQLSTATE) | `28000`; `42000` only with native error `229`, `230`, `262`, `300`, `916` or `4060` (`42000` also covers syntax errors) |
+
+Site check: run a test scope with a login lacking `SELECT` on the view; expect `unauthorized` windows and
+source status `unauthorized`.
 
 ## Mapping a site UAM view
 

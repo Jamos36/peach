@@ -13,6 +13,7 @@ from typing import Literal
 
 from argus.contracts import Contract, UtcDatetime
 from argus.db import audit, now_utc, ts
+from argus.db.idempotency import serialize
 
 from .model import RuleDefinition, content_hash
 
@@ -166,12 +167,16 @@ def propose(conn: sqlite3.Connection, actor: str, rule_id: str, revision: int) -
 
 
 def approve_shadow(conn: sqlite3.Connection, actor: str, rule_id: str, revision: int, reviewed_hash: str) -> Revision:
-    """Approve exactly the reviewed revision for shadow evaluation. The approver names the hash they reviewed."""
+    """Approve exactly the reviewed revision for shadow evaluation. The approver names the hash they reviewed.
+    Checked and written under the write lock, so a concurrent edit either lands first (this revision is then no
+    longer current: refused) or after (and revokes this approval as usual)."""
+    serialize(conn)
     rev = get_revision(conn, rule_id, revision)
     if rev.author == actor:
         raise _refuse(conn, actor, "rule.approve", rule_id, 403, "self_approval",
                       "the author of a revision cannot approve it")
-    if rev.state != "proposed":
+    latest = conn.execute("SELECT max(revision) FROM rule_revisions WHERE rule_id = ?", (rule_id,)).fetchone()[0]
+    if rev.state != "proposed" or latest != revision:
         raise _refuse(conn, actor, "rule.approve", rule_id, 409, "invalid_state",
                       f"a {rev.state} revision cannot be approved")
     if reviewed_hash != rev.content_hash or not rev.intact():

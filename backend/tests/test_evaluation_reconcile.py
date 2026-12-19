@@ -203,19 +203,22 @@ def test_budget_stopped_days_are_classified_budget_and_listed_as_omitted(env):
 # Missing fields ----------------------------------------------------------------------------------------------
 
 def test_rows_rejected_for_missing_fields_are_classified_missing_fields(env):
+    """Rejections are attributed to their UTC day (the rejected row's timestamp parsed): only day 2 is affected."""
     e = env
     survey = run(e, "survey", ["src-3"])
     detailed = run(e, "exhaustive", ["src-3"])
     c = compare(e, survey, detailed).json()
-    assert c["by_cause"] == {"missing_fields": 6} and c["matched"] == 0
+    assert c["by_cause"] == {"missing_fields": 2} and c["matched"] == 4
     assert {d["b"]["code"] for d in c["differences"]} == {"source_rejected_rows"}
+    assert {d["start"][:10] for d in c["differences"]} == {"2026-01-02"}
     r = recon(e, detailed)
-    assert r["sources"][0]["rows_rejected"] and r["sources"][0]["omitted_by_cause"] == {"missing_fields": 6}
+    assert r["sources"][0]["rows_rejected"] == 1 and r["sources"][0]["omitted_by_cause"] == {"missing_fields": 2}
     # the same windows' aggregate counts against their detailed scans, inside the detailed run
     assert r["aggregate_vs_detailed_compared"] == 3
-    assert {(d["cause"], d["detailed_complete"]) for d in r["aggregate_vs_detailed"]} == {("missing_fields", False)}
+    assert sorted((d["cause"], d["detailed_complete"]) for d in r["aggregate_vs_detailed"]) == [
+        ("missing_fields", False)]
     assert [(p["source_id"], days(p), p["cause"]) for p in r["omitted_periods"]] == [
-        ("src-3", ("2026-01-01", "2026-01-04"), "missing_fields")]
+        ("src-3", ("2026-01-02", "2026-01-03"), "missing_fields")]
 
 
 # Source failure ----------------------------------------------------------------------------------------------
@@ -337,3 +340,10 @@ def test_report_shows_reconciliation_and_sign_off_requires_acknowledging_it(env)
     assert d["model"]["runs"][0]["reconciliation"]["needs_acknowledgement"] is False
     r = _sign(e, clean, d["content_sha256"])
     assert r.status_code == 201 and r.json()["model"]["sign_off"]["reconciliation_acknowledged"] is False
+
+
+def test_outside_export_period_is_classified_retention():
+    from argus.evaluation.reconcile import cause_of
+
+    assert cause_of("absent", "outside_export_period") == "retention"
+    assert cause_of("absent", "before_retention") == "retention"
